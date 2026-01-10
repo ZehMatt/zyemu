@@ -10,12 +10,12 @@ namespace zyemu
 {
     using namespace detail;
 
-    CPU::CPU()
+    Context::Context()
     {
         state = new detail::CPUState{};
     }
 
-    CPU::~CPU()
+    Context::~Context()
     {
         assert(state != nullptr);
 
@@ -28,7 +28,7 @@ namespace zyemu
         state = nullptr;
     }
 
-    StatusCode CPU::setMode(ZydisMachineMode mode)
+    StatusCode Context::setMode(ZydisMachineMode mode)
     {
         ZydisStackWidth stackWidth{};
         switch (mode)
@@ -62,23 +62,28 @@ namespace zyemu
 
         ZydisDecoderEnableMode(&state->ldeDecoder, ZYDIS_DECODER_MODE_MINIMAL, true);
 
+        if (state->mode != mode)
+        {
+            clearCodeCache();
+        }
+
         state->mode = mode;
         return StatusCode::success;
     }
 
-    void CPU::setMemReadHandler(MemoryReadHandler callback, void* userData)
+    void Context::setMemReadHandler(MemoryReadHandler callback, void* userData)
     {
         state->memReadHandler = callback;
         state->memReadUserData = userData;
     }
 
-    void CPU::setMemWriteHandler(MemoryWriteHandler callback, void* userData)
+    void Context::setMemWriteHandler(MemoryWriteHandler callback, void* userData)
     {
         state->memWriteHandler = callback;
         state->memWriteUserData = userData;
     }
 
-    void CPU::clearCodeCache()
+    void Context::clearCodeCache()
     {
         state->cacheEntries.clear();
         for (auto& region : state->cacheRegions)
@@ -90,7 +95,7 @@ namespace zyemu
         }
     }
 
-    ThreadId CPU::createThread()
+    ThreadId Context::createThread()
     {
         const auto initThread = [&](ThreadData& th, ThreadId tid) {
             th.state = ThreadState::idle;
@@ -131,7 +136,7 @@ namespace zyemu
         return &state->threads[idx];
     }
 
-    void CPU::destroyThread(ThreadId tid)
+    void Context::destroyThread(ThreadId tid)
     {
         const auto idx = static_cast<std::size_t>(tid);
         if (idx >= state->threads.size())
@@ -143,7 +148,22 @@ namespace zyemu
         th.state = ThreadState::dead;
     }
 
-    StatusCode CPU::setRegData(ThreadId tid, Reg reg, std::span<const std::byte> data)
+    static RegInfo getThreadRegInfo(CPUState* state, const ThreadContext& ctx, Reg reg)
+    {
+        auto regInfo = getContextRegInfo(state->mode, reg);
+        if (reg.isMmx())
+        {
+            const auto top = (ctx.x87.status >> 11) & 7;
+            const auto physicalIdx = ZydisRegisterGetId(reg.value);
+            const auto stackIdx = (physicalIdx - top) & 7;
+            const auto regsOffset = offsetof(ThreadContext, x87) + offsetof(X87State, regs);
+            regInfo.offset = static_cast<std::uint16_t>(regsOffset + stackIdx * sizeof(X87State::Reg));
+            regInfo.base = regInfo.offset;
+        }
+        return regInfo;
+    }
+
+    StatusCode Context::setRegData(ThreadId tid, Reg reg, std::span<const std::byte> data)
     {
         auto* th = getThread(state, tid);
         if (!th)
@@ -151,7 +171,7 @@ namespace zyemu
             return StatusCode::invalidThread;
         }
 
-        const auto regInfo = getContextRegInfo(state->mode, reg);
+        const auto regInfo = getThreadRegInfo(state, th->context, reg);
         if (regInfo.offset == 0)
         {
             return StatusCode::invalidRegister;
@@ -167,7 +187,7 @@ namespace zyemu
         return StatusCode::success;
     }
 
-    StatusCode CPU::getRegData(ThreadId tid, Reg reg, std::span<std::byte> buffer)
+    StatusCode Context::getRegData(ThreadId tid, Reg reg, std::span<std::byte> buffer)
     {
         auto* th = getThread(state, tid);
         if (!th)
@@ -175,7 +195,7 @@ namespace zyemu
             return StatusCode::invalidThread;
         }
 
-        const auto regInfo = getContextRegInfo(state->mode, reg);
+        const auto regInfo = getThreadRegInfo(state, th->context, reg);
         if (regInfo.offset == 0)
         {
             return StatusCode::invalidRegister;
@@ -191,34 +211,40 @@ namespace zyemu
         return StatusCode::success;
     }
 
-    static Result<InstructionData> getInstructionData(CPUState* state, ThreadId tid, std::uint64_t address)
+    using DecodedInstructionData = std::pair<InstructionData, ZydisMnemonic>;
+
+    static Result<DecodedInstructionData> getInstructionData(CPUState* state, ThreadId tid, std::uint64_t address)
     {
         InstructionData instrData{};
         ZydisDecodedInstruction instr;
 
-        // TODO: Make this an option on how much memory we read at once, we have to also consider page boundaries.
-        const auto fastDecode = false;
+        // TODO: Make this an option to either emulate byte by byte or read in chunks.
+        const auto fastDecode = true;
         const auto optimalReadSize = fastDecode ? 8 : 1;
 
-        for (std::uint8_t i = 0U; i < 15U; i += optimalReadSize)
+        for (std::uint8_t i = 0U; i < 15U;)
         {
-            // Try to read i bytes.
+            // Cap the size near page boundary.
+            const auto pageOffset = (address + i) & 0xFFF;
+            const auto readSize = std::min<std::size_t>(optimalReadSize, 0x1000 - pageOffset);
+
             if (auto status = state->memReadHandler(
-                    tid, address + i, instrData.buffer().data() + i, optimalReadSize, state->memReadUserData);
+                    tid, address + i, instrData.buffer().data() + i, readSize, state->memReadUserData);
                 status != StatusCode::success)
             {
                 return status;
             }
 
             auto status = ZydisDecoderDecodeInstruction(
-                &state->ldeDecoder, nullptr, instrData.buffer().data(), i + optimalReadSize, &instr);
+                &state->ldeDecoder, nullptr, instrData.buffer().data(), i + readSize, &instr);
             if (status == ZYAN_STATUS_SUCCESS)
             {
-                instrData.length = i + optimalReadSize;
-                return instrData;
+                instrData.length = instr.length;
+                return DecodedInstructionData{ instrData, instr.mnemonic };
             }
             else if (status == ZYDIS_STATUS_NO_MORE_DATA)
             {
+                i += readSize;
                 continue;
             }
             else
@@ -230,7 +256,7 @@ namespace zyemu
         return StatusCode::invalidInstruction;
     }
 
-    StatusCode CPU::step(ThreadId tid)
+    StatusCode Context::step(ThreadId tid)
     {
         auto* th = getThread(state, tid);
         if (!th)
@@ -242,21 +268,44 @@ namespace zyemu
 
         const auto rip = ctx.rip;
 
-        auto instrDataRes = getInstructionData(state, tid, rip);
+        // Check for existing code cache entry.
+        if (const auto* cacheEntry = state->cacheEntries.find(rip); cacheEntry != nullptr)
+        {
+            const auto length = cacheEntry->instrData.length;
+
+            std::array<std::byte, 16> currentBytes;
+            if (auto status = state->memReadHandler(tid, rip, currentBytes.data(), length, state->memReadUserData);
+                status != StatusCode::success)
+            {
+                return status;
+            }
+
+            if (std::memcmp(currentBytes.data(), cacheEntry->instrData.data.data(), length) == 0)
+            {
+                if (const auto& instrHook = state->instrHooks[cacheEntry->mnemonic]; instrHook.callback != nullptr)
+                {
+                    return instrHook.callback(*this, tid, rip, instrHook.userData);
+                }
+
+                const auto& func = cacheEntry->func;
+                return func(&ctx);
+            }
+        }
+
+        const auto instrDataRes = getInstructionData(state, tid, rip);
         if (!instrDataRes)
         {
             return instrDataRes.getError();
         }
 
-        auto cacheIt = state->cacheEntries.find(*instrDataRes);
-        if (cacheIt != state->cacheEntries.end())
+        // Call instruction hook if any.
+        if (const auto& instrHook = state->instrHooks[instrDataRes->second]; instrHook.callback != nullptr)
         {
-            const auto& func = cacheIt->second.func;
-            return func(&ctx);
+            return instrHook.callback(*this, tid, rip, instrHook.userData);
         }
 
         // Generate code cache entry
-        auto result = codegen::generate(state, rip, *instrDataRes);
+        auto result = codegen::generate(state, rip, instrDataRes->first);
         if (!result)
         {
             return result.getError();
@@ -271,7 +320,7 @@ namespace zyemu
         return StatusCode::success;
     }
 
-    StatusCode CPU::writeMem(std::uint64_t address, std::span<const std::byte> data)
+    StatusCode Context::writeMem(std::uint64_t address, std::span<const std::byte> data)
     {
         if (state->memWriteHandler == nullptr)
         {
@@ -286,7 +335,7 @@ namespace zyemu
         return state->memWriteHandler(ThreadId::invalid, address, data.data(), data.size(), state->memWriteUserData);
     }
 
-    StatusCode CPU::readMem(std::uint64_t address, std::span<std::byte> buffer)
+    StatusCode Context::readMem(std::uint64_t address, std::span<std::byte> buffer)
     {
         if (state->memReadHandler == nullptr)
         {
@@ -299,6 +348,18 @@ namespace zyemu
         }
 
         return state->memReadHandler(ThreadId::invalid, address, buffer.data(), buffer.size(), state->memReadUserData);
+    }
+
+    void Context::setInstructionHook(ZydisMnemonic mnemonic, InstructionHook callback, void* userData)
+    {
+        if (callback == nullptr)
+        {
+            state->instrHooks[mnemonic] = {};
+        }
+        else
+        {
+            state->instrHooks[mnemonic] = { callback, userData };
+        }
     }
 
 } // namespace zyemu

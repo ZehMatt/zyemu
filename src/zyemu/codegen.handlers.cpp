@@ -16,6 +16,8 @@ namespace zyemu::codegen
     private:
         GeneratorState& state;
         sfl::static_vector<Reg, 8> savedRegs;
+        bool savedRax{};
+        bool padded{};
 
     public:
         explicit CallSaveRestore(GeneratorState& state)
@@ -39,6 +41,7 @@ namespace zyemu::codegen
             if (state.regStatus != x86::rax)
             {
                 state.assembler.push(x86::rax);
+                savedRax = true;
             }
         }
 
@@ -48,12 +51,26 @@ namespace zyemu::codegen
             saveIfNeeded(x86::rdx);
             saveIfNeeded(x86::r8);
             saveIfNeeded(x86::r9);
+            saveIfNeeded(x86::r10);
+            saveIfNeeded(x86::r11);
             saveIfNeeded(state.regCtx);
             saveIfNeeded(state.regStackFrame);
+
+            if ((savedRegs.size() + (savedRax ? 1 : 0)) % 2 != 0)
+            {
+                state.assembler.lea(x86::rsp, x86::qword_ptr(x86::rsp, -8));
+                padded = true;
+            }
         }
 
         void restore()
         {
+            if (padded)
+            {
+                state.assembler.lea(x86::rsp, x86::qword_ptr(x86::rsp, 8));
+                padded = false;
+            }
+
             // Restore in reverse order
             for (const auto& reg : std::ranges::reverse_view(savedRegs))
             {
@@ -69,8 +86,20 @@ namespace zyemu::codegen
         }
     };
 
+    static Mem getAddressMem(const Mem& mem)
+    {
+        Mem res = mem;
+        res.bitSize = 64;
+        if (res.index.value == ZYDIS_REGISTER_NONE)
+        {
+            res.scale = 0;
+        }
+        return res;
+    }
+
     // Memory operation helper functions
-    static StatusCode performMemoryRead(GeneratorState& state, const Mem& memSrc, std::int32_t bitSize)
+    static StatusCode performMemoryRead(
+        GeneratorState& state, const Mem& memSrc, std::int32_t bitSize, std::optional<std::int32_t> bufferOffset = {})
     {
         auto& ar = state.assembler;
         CallSaveRestore callSave(state);
@@ -81,8 +110,8 @@ namespace zyemu::codegen
         const auto regFrame = state.regStackFrame;
 
         // Setup call parameters
-        ar.lea(x86::rdx, memSrc);                                      // Address
-        ar.lea(x86::r8, x86::qword_ptr(regFrame, state.memoryRWArea)); // Buffer
+        ar.lea(x86::rdx, getAddressMem(memSrc));                       // Address
+        ar.lea(x86::r8, x86::qword_ptr(regFrame, bufferOffset.value_or(state.memoryRWArea))); // Buffer
         ar.mov(x86::rcx, state.regCtx);                                // Context
         ar.mov(x86::r9, Imm(bitSize / 8));                             // Size in bytes
 
@@ -100,6 +129,9 @@ namespace zyemu::codegen
 
         return StatusCode::success;
     }
+
+    static StatusCode performBufferWrite(
+        GeneratorState& state, const Mem& memDst, std::int32_t bitSize, std::optional<std::int32_t> bufferOffset = {});
 
     static StatusCode performMemoryWrite(GeneratorState& state, const Mem& memDst, const Operand& src, std::int32_t bitSize)
     {
@@ -163,13 +195,22 @@ namespace zyemu::codegen
             assert(false);
         }
 
+        return performBufferWrite(state, memDst, bitSize);
+    }
+
+    static StatusCode performBufferWrite(
+        GeneratorState& state, const Mem& memDst, std::int32_t bitSize, std::optional<std::int32_t> bufferOffset)
+    {
+        auto& ar = state.assembler;
+        const auto regFrame = state.regStackFrame;
+
         CallSaveRestore saver(state);
         saver.saveRaxIfNeeded();
         saver.saveRegsForCall();
 
         // Setup call parameters
-        ar.lea(x86::rdx, memDst);                                      // Address
-        ar.lea(x86::r8, x86::qword_ptr(regFrame, state.memoryRWArea)); // Buffer
+        ar.lea(x86::rdx, getAddressMem(memDst));                       // Address
+        ar.lea(x86::r8, x86::qword_ptr(regFrame, bufferOffset.value_or(state.memoryRWArea))); // Buffer
         ar.mov(x86::rcx, state.regCtx);                                // Context
         ar.mov(x86::r9, Imm(bitSize / 8));                             // Size in bytes
 
@@ -263,17 +304,197 @@ namespace zyemu::codegen
         ar.pop(x86::qword_ptr(baseReg, ctxFlagsInfo.offset));
     }
 
+    static std::int32_t getX87BufferOffset(const GeneratorState& state, std::int32_t bitSize)
+    {
+        return bitSize > 80 ? state.x87BufferArea : state.memoryRWArea;
+    }
+
     static StatusCode handleMemoryWrites(GeneratorState& state, const DecodedInstruction& instr)
     {
         // Process deferred memory writes from register substitution
         for (const auto& [regSrc, memDst] : state.memWrites)
         {
-            auto status = performMemoryWrite(state, memDst, Operand{ regSrc }, memDst.bitSize);
+            auto status = regSrc.isValid() ? performMemoryWrite(state, memDst, Operand{ regSrc }, memDst.bitSize)
+                                           : performBufferWrite(state, memDst, memDst.bitSize, getX87BufferOffset(state, memDst.bitSize));
             if (status != StatusCode::success)
                 return status;
         }
 
         return StatusCode::success;
+    }
+
+    static bool isX87NonWaiting(ZydisMnemonic mnemonic)
+    {
+        switch (mnemonic)
+        {
+            case ZYDIS_MNEMONIC_FNINIT:
+            case ZYDIS_MNEMONIC_FNCLEX:
+            case ZYDIS_MNEMONIC_FNSTSW:
+            case ZYDIS_MNEMONIC_FNSTCW:
+            case ZYDIS_MNEMONIC_FNSTENV:
+            case ZYDIS_MNEMONIC_FNSAVE:
+            case ZYDIS_MNEMONIC_FLDENV:
+            case ZYDIS_MNEMONIC_FRSTOR:
+                return true;
+            default:
+                break;
+        }
+        return false;
+    }
+
+    static constexpr std::int32_t kX87StateBitSize = sizeof(detail::X87State) * 8;
+
+    static void emitX87PendingExceptionCheck(GeneratorState& state, const Label& lblFpuError)
+    {
+        auto& ar = state.assembler;
+        const auto x87Offset = static_cast<std::int32_t>(offsetof(detail::ThreadContext, x87));
+        const auto regTemp = x86::changeRegSize(state.regStatus, 16);
+
+        ar.mov(regTemp, x86::word_ptr(state.regCtx, x87Offset + offsetof(detail::X87State, control)));
+        ar.not_(regTemp);
+        ar.and_(regTemp, x86::word_ptr(state.regCtx, x87Offset + offsetof(detail::X87State, status)));
+        ar.test(regTemp, Imm(0x3F));
+        ar.jnz(lblFpuError);
+    }
+
+    static void emitX87LoadGuestState(GeneratorState& state)
+    {
+        auto& ar = state.assembler;
+        const auto x87Offset = static_cast<std::int32_t>(offsetof(detail::ThreadContext, x87));
+
+        ar.emit(ZYDIS_MNEMONIC_FNSAVE, x86::ptr(kX87StateBitSize, state.regStackFrame, state.x87SaveArea));
+        ar.emit(ZYDIS_MNEMONIC_FRSTOR, x86::ptr(kX87StateBitSize, state.regCtx, x87Offset));
+    }
+
+    static void emitX87StoreGuestState(GeneratorState& state)
+    {
+        auto& ar = state.assembler;
+        const auto x87Offset = static_cast<std::int32_t>(offsetof(detail::ThreadContext, x87));
+
+        ar.emit(ZYDIS_MNEMONIC_FNSAVE, x86::ptr(kX87StateBitSize, state.regCtx, x87Offset));
+        ar.emit(ZYDIS_MNEMONIC_FRSTOR, x86::ptr(kX87StateBitSize, state.regStackFrame, state.x87SaveArea));
+    }
+
+    static constexpr std::int32_t kMxcsrOffset = static_cast<std::int32_t>(offsetof(detail::ThreadContext, mxcsr));
+    static constexpr std::uint32_t kMxcsrFlagsMask = 0x3F;
+    static constexpr std::uint32_t kMxcsrExceptionMasks = 0x1F80;
+
+    static void emitMxcsrLoadGuest(GeneratorState& state)
+    {
+        auto& ar = state.assembler;
+        const auto regTemp = x86::changeRegSize(state.regStatus, 32);
+
+        ar.emit(ZYDIS_MNEMONIC_STMXCSR, x86::dword_ptr(state.regStackFrame, state.mxcsrArea));
+        ar.mov(regTemp, x86::dword_ptr(state.regCtx, kMxcsrOffset));
+        ar.or_(regTemp, Imm(kMxcsrExceptionMasks));
+        ar.and_(regTemp, Imm(~kMxcsrFlagsMask));
+        ar.mov(x86::dword_ptr(state.regStackFrame, state.mxcsrArea + 4), regTemp);
+        ar.emit(ZYDIS_MNEMONIC_LDMXCSR, x86::dword_ptr(state.regStackFrame, state.mxcsrArea + 4));
+    }
+
+    static void emitMxcsrStoreGuest(GeneratorState& state, Reg regTemp2, const Label& lblSimdError)
+    {
+        auto& ar = state.assembler;
+        const auto regTemp = x86::changeRegSize(state.regStatus, 32);
+        const auto regTemp2Sized = x86::changeRegSize(regTemp2, 32);
+
+        ar.emit(ZYDIS_MNEMONIC_STMXCSR, x86::dword_ptr(state.regStackFrame, state.mxcsrArea + 4));
+        ar.emit(ZYDIS_MNEMONIC_LDMXCSR, x86::dword_ptr(state.regStackFrame, state.mxcsrArea));
+
+        ar.pushfq();
+        ar.mov(regTemp, x86::dword_ptr(state.regStackFrame, state.mxcsrArea + 4));
+        ar.and_(regTemp, Imm(kMxcsrFlagsMask));
+        ar.or_(x86::dword_ptr(state.regCtx, kMxcsrOffset), regTemp);
+        ar.mov(regTemp2Sized, x86::dword_ptr(state.regCtx, kMxcsrOffset));
+        ar.shr(regTemp2Sized, Imm(7));
+        ar.not_(regTemp2Sized);
+        ar.and_(regTemp2Sized, regTemp);
+        ar.test(regTemp2Sized, Imm(kMxcsrFlagsMask));
+        ar.jnz(lblSimdError);
+        ar.popfq();
+    }
+
+    static constexpr std::int32_t kX87InstrPointerOffset =static_cast<std::int32_t>(
+        offsetof(detail::ThreadContext, x87) + offsetof(detail::X87State, instrPointer));
+    static constexpr std::int32_t kX87DataPointerOffset = static_cast<std::int32_t>(
+        offsetof(detail::ThreadContext, x87) + offsetof(detail::X87State, dataPointer));
+    static constexpr std::int32_t kX87OpcodeOffset = static_cast<std::int32_t>(
+        offsetof(detail::ThreadContext, x87) + offsetof(detail::X87State, opcode));
+    static constexpr std::int32_t kX87InstrPointer64Offset = static_cast<std::int32_t>(
+        offsetof(detail::ThreadContext, x87InstrPointer64));
+    static constexpr std::int32_t kX87DataPointer64Offset = static_cast<std::int32_t>(
+        offsetof(detail::ThreadContext, x87DataPointer64));
+
+    static void emitX87SaveGuestPointers(GeneratorState& state)
+    {
+        auto& ar = state.assembler;
+        const auto regTemp = x86::changeRegSize(state.regStatus, 32);
+
+        ar.mov(regTemp, x86::dword_ptr(state.regCtx, kX87InstrPointerOffset));
+        ar.mov(x86::dword_ptr(state.regStackFrame, state.x87PointerArea), regTemp);
+        ar.mov(regTemp, x86::dword_ptr(state.regCtx, kX87DataPointerOffset));
+        ar.mov(x86::dword_ptr(state.regStackFrame, state.x87PointerArea + 4), regTemp);
+    }
+
+    static void emitX87PatchGuestPointers(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        auto& ar = state.assembler;
+        const auto regTemp64 = x86::changeRegSize(state.regStatus, 64);
+        const auto regTemp32 = x86::changeRegSize(state.regStatus, 32);
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+
+        const auto modrm = static_cast<std::uint32_t>(
+            (instr.decoded.raw.modrm.mod << 6) | (instr.decoded.raw.modrm.reg << 3) | instr.decoded.raw.modrm.rm);
+        const auto fop = ((static_cast<std::uint32_t>(instr.decoded.opcode) & 7u) << 8) | modrm;
+
+        const auto lblSkipIp = ar.createLabel();
+        ar.mov(regTemp32, x86::dword_ptr(state.regCtx, kX87InstrPointerOffset));
+        ar.cmp(regTemp32, x86::dword_ptr(state.regStackFrame, state.x87PointerArea));
+        ar.jz(lblSkipIp);
+        ar.mov(regTemp64, x86::qword_ptr(state.regCtx, ctxIpInfo.offset));
+        ar.mov(x86::dword_ptr(state.regCtx, kX87InstrPointerOffset), regTemp32);
+        ar.mov(x86::qword_ptr(state.regCtx, kX87InstrPointer64Offset), regTemp64);
+        ar.mov(x86::word_ptr(state.regCtx, kX87OpcodeOffset), Imm(fop));
+        ar.bind(lblSkipIp);
+
+        for (std::size_t i = 0; i < instr.decoded.operand_count_visible; ++i)
+        {
+            const auto& op = instr.operands[i];
+            if (op.type != ZYDIS_OPERAND_TYPE_MEMORY)
+            {
+                continue;
+            }
+
+            Mem memOp{};
+            memOp.bitSize = 64;
+            memOp.seg = x86::Seg{ op.mem.segment };
+            memOp.base = getRemappedReg(state, op.mem.base);
+            memOp.index = getRemappedReg(state, op.mem.index);
+            memOp.scale = memOp.index.isValid() ? op.mem.scale : 0;
+            memOp.disp = op.mem.disp.value;
+
+            const auto lblSkipDp = ar.createLabel();
+            ar.mov(regTemp32, x86::dword_ptr(state.regCtx, kX87DataPointerOffset));
+            ar.cmp(regTemp32, x86::dword_ptr(state.regStackFrame, state.x87PointerArea + 4));
+            ar.jz(lblSkipDp);
+            ar.lea(regTemp64, memOp);
+            ar.mov(x86::dword_ptr(state.regCtx, kX87DataPointerOffset), regTemp32);
+            ar.mov(x86::qword_ptr(state.regCtx, kX87DataPointer64Offset), regTemp64);
+            ar.bind(lblSkipDp);
+            break;
+        }
+
+        for (const auto [offset32, offset64] :
+             { std::pair{ kX87InstrPointerOffset, kX87InstrPointer64Offset },
+               std::pair{ kX87DataPointerOffset, kX87DataPointer64Offset } })
+        {
+            const auto lblInSync = ar.createLabel();
+            ar.mov(regTemp32, x86::dword_ptr(state.regCtx, offset32));
+            ar.cmp(regTemp32, x86::dword_ptr(state.regCtx, offset64));
+            ar.jz(lblInSync);
+            ar.mov(x86::qword_ptr(state.regCtx, offset64), regTemp64);
+            ar.bind(lblInSync);
+        }
     }
 
     static Result<Operand> loadOperand(GeneratorState& state, const DecodedInstruction& instr, size_t operandIdx)
@@ -284,6 +505,12 @@ namespace zyemu::codegen
 
         if (op.type == ZydisOperandType::ZYDIS_OPERAND_TYPE_REGISTER)
         {
+            if (ZydisRegisterGetClass(op.reg.value) == ZYDIS_REGCLASS_X87
+                || ZydisRegisterGetClass(op.reg.value) == ZYDIS_REGCLASS_MMX)
+            {
+                return { Reg{ op.reg.value } };
+            }
+
             const auto srcReg = Reg{ op.reg.value };
             const auto remappedReg = getRemappedReg(state, srcReg);
             return { remappedReg };
@@ -297,6 +524,36 @@ namespace zyemu::codegen
             memOpSrc.index = getRemappedReg(state, op.mem.index);
             memOpSrc.scale = op.mem.scale;
             memOpSrc.disp = op.mem.disp.value;
+
+            if (usesX87State(instr) && op.mem.type != ZydisMemoryOperandType::ZYDIS_MEMOP_TYPE_AGEN)
+            {
+                if (op.size > 80 && (state.x87BufferArea == 0 || op.size > kX87StateBitSize))
+                {
+                    return StatusCode::invalidInstruction;
+                }
+
+                const auto bufferOffset = getX87BufferOffset(state, memOpSrc.bitSize);
+
+                if (op.actions & ZYDIS_OPERAND_ACTION_MASK_READ)
+                {
+                    if (auto status = performMemoryRead(state, memOpSrc, memOpSrc.bitSize, bufferOffset);
+                        status != StatusCode::success)
+                    {
+                        return status;
+                    }
+                }
+
+                if (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)
+                {
+                    state.memWrites.emplace_back(Reg{}, memOpSrc);
+                }
+
+                Mem memSrc{};
+                memSrc.base = state.regStackFrame;
+                memSrc.disp = bufferOffset;
+                memSrc.bitSize = memOpSrc.bitSize;
+                return { memSrc };
+            }
 
             if (op.actions & ZYDIS_OPERAND_ACTION_MASK_READ)
             {
@@ -315,6 +572,12 @@ namespace zyemu::codegen
                     ar.mov(opReg, x86::ptr(memOpSrc.bitSize, regFrame, state.memoryRWArea));
 
                     state.memWrites.emplace_back(opReg, memOpSrc);
+                    return { opReg };
+                }
+                else if (state.memRegs[operandIdx].isValid())
+                {
+                    const auto opReg = x86::changeRegSize(state.memRegs[operandIdx], op.size);
+                    ar.mov(opReg, x86::ptr(memOpSrc.bitSize, state.regStackFrame, state.memoryRWArea));
                     return { opReg };
                 }
                 else
@@ -375,8 +638,24 @@ namespace zyemu::codegen
         const auto ctxStatusReg = getContextStatusReg(state.mode);
         const auto regStatus = state.regStatus;
 
-        // Synchronize flags read, we also do that when it modifies flags as we need the current state.
-        loadReadFlags(state, instr);
+        const bool isX87 = usesX87State(instr);
+        const bool isX87Waiting = isX87 && !isX87NonWaiting(instr.decoded.mnemonic);
+        const bool tracksX87Pointers = isX87Instruction(instr);
+        const bool tracksMxcsr = usesMxcsr(instr);
+        Label lblFpuError{};
+        Label lblSimdError{};
+
+        Reg regMxcsrTemp{};
+        if (tracksMxcsr)
+        {
+            auto reg = allocateGpReg(state);
+            if (reg.hasError())
+            {
+                return reg.getError();
+            }
+            regMxcsrTemp = *reg;
+            lblSimdError = ar.createLabel();
+        }
 
         // Handle the instruction
         {
@@ -396,7 +675,48 @@ namespace zyemu::codegen
                 }
             }
 
+            if (isX87Waiting)
+            {
+                lblFpuError = ar.createLabel();
+                emitX87PendingExceptionCheck(state, lblFpuError);
+            }
+
+            if (tracksX87Pointers)
+            {
+                emitX87SaveGuestPointers(state);
+            }
+
+            if (isX87)
+            {
+                emitX87LoadGuestState(state);
+            }
+
+            if (tracksMxcsr)
+            {
+                emitMxcsrLoadGuest(state);
+            }
+
+            loadReadFlags(state, instr);
+
             ar.emit(newInstr);
+
+            if (tracksMxcsr)
+            {
+                emitMxcsrStoreGuest(state, regMxcsrTemp, lblSimdError);
+            }
+
+            if (isX87)
+            {
+                emitX87StoreGuestState(state);
+            }
+        }
+
+        // Synchronize flags output.
+        storeModifiedFlags(state, instr);
+
+        if (tracksX87Pointers)
+        {
+            emitX87PatchGuestPointers(state, instr);
         }
 
         if (auto status = handleMemoryWrites(state, instr); status != StatusCode::success)
@@ -404,14 +724,35 @@ namespace zyemu::codegen
             return status;
         }
 
-        // Synchronize flags output.
-        storeModifiedFlags(state, instr);
-
         // Update IP.
         ar.add(x86::qword_ptr(baseReg, ctxIpInfo.offset), Imm(instr.decoded.length));
 
         // Status.
         ar.mov(regStatus, Imm(StatusCode::success));
+
+        if (isX87Waiting || tracksMxcsr)
+        {
+            ar.jmp(state.lblExit);
+        }
+
+        if (isX87Waiting)
+        {
+            ar.bind(lblFpuError);
+            ar.mov(regStatus, Imm(StatusCode::exceptionFloatingPointError));
+            ar.jmp(state.lblExitFailure);
+        }
+
+        if (tracksMxcsr)
+        {
+            ar.bind(lblSimdError);
+            ar.popfq();
+            if (isX87)
+            {
+                emitX87StoreGuestState(state);
+            }
+            ar.mov(regStatus, Imm(StatusCode::exceptionSimdFloatingPointError));
+            ar.jmp(state.lblExitFailure);
+        }
 
         return StatusCode::success;
     }
@@ -508,10 +849,25 @@ namespace zyemu::codegen
         const auto baseReg = state.regCtx;
         const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
 
-        const auto src = loadOperand(state, instr, 0);
+        auto src = loadOperand(state, instr, 0);
         if (src.hasError())
         {
             return src.getError();
+        }
+
+        const auto& op = instr.operands[0];
+        if (op.type == ZYDIS_OPERAND_TYPE_REGISTER
+            && ZydisRegisterGetLargestEnclosing(state.mode, op.reg.value) == ZYDIS_REGISTER_RSP)
+        {
+            const auto regTemp = allocateGpReg(state);
+            if (regTemp.hasError())
+            {
+                return regTemp.getError();
+            }
+
+            const auto sizedTemp = x86::changeRegSize(*regTemp, op.size);
+            ar.mov(sizedTemp, *src);
+            src = Operand{ sizedTemp };
         }
 
         auto status = pushToStack(state, *src, instr.decoded.operand_width);
@@ -558,9 +914,27 @@ namespace zyemu::codegen
         }
         else if (op.type == ZydisOperandType::ZYDIS_OPERAND_TYPE_MEMORY)
         {
-            // Handle memory destination - this would need the deferred write mechanism
-            // For now, just handle register destinations
-            assert(false && "POP to memory not yet implemented");
+            const auto regTemp = allocateGpReg(state);
+            if (regTemp.hasError())
+            {
+                return regTemp.getError();
+            }
+
+            const auto sizedTemp = x86::changeRegSize(*regTemp, op.size);
+            ar.mov(sizedTemp, *poppedValue);
+
+            Mem memDst{};
+            memDst.bitSize = op.size;
+            memDst.seg = x86::Seg{ op.mem.segment };
+            memDst.base = getRemappedReg(state, op.mem.base);
+            memDst.index = getRemappedReg(state, op.mem.index);
+            memDst.scale = op.mem.scale;
+            memDst.disp = op.mem.disp.value;
+
+            if (auto status = performMemoryWrite(state, memDst, sizedTemp, op.size); status != StatusCode::success)
+            {
+                return status;
+            }
         }
 
         // Update IP
@@ -583,6 +957,11 @@ namespace zyemu::codegen
 
         const auto regTemp = x86::changeRegSize(regStatus, instr.decoded.operand_width);
         ar.mov(regTemp, x86::ptr(instr.decoded.operand_width, baseReg, ctxFlagsInfo.offset));
+        ar.or_(regTemp, Imm(static_cast<std::uint32_t>(ZYDIS_CPUFLAG_IF | (1u << 1))));
+        if (instr.decoded.operand_width != 16)
+        {
+            ar.and_(regTemp, Imm(static_cast<std::int32_t>(~(ZYDIS_CPUFLAG_RF | ZYDIS_CPUFLAG_VM))));
+        }
 
         auto status = pushToStack(state, regTemp, instr.decoded.operand_width);
         if (status != StatusCode::success)
@@ -614,10 +993,38 @@ namespace zyemu::codegen
             return poppedValue.getError();
         }
 
-        const auto regTemp = x86::changeRegSize(regStatus, instr.decoded.operand_width);
-        ar.mov(regTemp, *poppedValue);
+        constexpr std::uint32_t kModifiableFlags = ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_AF | ZYDIS_CPUFLAG_ZF
+            | ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_TF | ZYDIS_CPUFLAG_DF | ZYDIS_CPUFLAG_OF | ZYDIS_CPUFLAG_NT
+            | ZYDIS_CPUFLAG_AC | ZYDIS_CPUFLAG_ID;
 
-        ar.mov(x86::ptr(instr.decoded.operand_width, baseReg, ctxFlagsInfo.offset), regTemp);
+        const auto operandWidth = instr.decoded.operand_width;
+        const auto regTemp32 = x86::changeRegSize(regStatus, 32);
+
+        if (operandWidth == 16)
+        {
+            const auto regOld = allocateGpReg(state);
+            if (regOld.hasError())
+            {
+                return regOld.getError();
+            }
+
+            const auto regOld32 = x86::changeRegSize(*regOld, 32);
+
+            ar.movzx(regTemp32, std::get<Mem>(*poppedValue));
+            ar.and_(regTemp32, Imm(kModifiableFlags & 0xFFFFu));
+
+            ar.mov(regOld32, x86::dword_ptr(baseReg, ctxFlagsInfo.offset));
+            ar.and_(regOld32, Imm(kModifiableFlags & ~0xFFFFu));
+            ar.or_(regTemp32, regOld32);
+        }
+        else
+        {
+            ar.mov(x86::changeRegSize(regStatus, operandWidth), *poppedValue);
+            ar.and_(regTemp32, Imm(kModifiableFlags));
+        }
+
+        ar.or_(regTemp32, Imm(static_cast<std::uint32_t>(ZYDIS_CPUFLAG_IF | (1u << 1))));
+        ar.mov(x86::qword_ptr(baseReg, ctxFlagsInfo.offset), x86::changeRegSize(regStatus, 64));
 
         // Update IP
         ar.add(x86::qword_ptr(baseReg, ctxIpInfo.offset), Imm(instr.decoded.length));
@@ -729,7 +1136,15 @@ namespace zyemu::codegen
 
             // NOTE: Sub-optimal code, this is just to avoid an impossible encoding of cmp gp8hi, rex-gp8
             ar.push(x86::rax);
-            ar.cmp(x86::byte_ptr(x86::rsp, 1), *opDivisor);
+            if (std::holds_alternative<Mem>(*opDivisor))
+            {
+                ar.shr(x86::eax, Imm(8));
+                ar.cmp(x86::al, *opDivisor);
+            }
+            else
+            {
+                ar.cmp(x86::byte_ptr(x86::rsp, 1), *opDivisor);
+            }
             ar.pop(x86::rax);
 
             ar.jae(lblQuotientTooLarge);
@@ -1011,6 +1426,562 @@ namespace zyemu::codegen
         return StatusCode::success;
     }
 
+    static Mem getGuestMem(GeneratorState& state, const ZydisDecodedOperand& op)
+    {
+        Mem mem{};
+        mem.bitSize = op.size;
+        mem.seg = x86::Seg{ op.mem.segment };
+        mem.base = getRemappedReg(state, op.mem.base);
+        mem.index = getRemappedReg(state, op.mem.index);
+        mem.scale = op.mem.scale;
+        mem.disp = op.mem.disp.value;
+        return mem;
+    }
+
+    static void emitFaultPath(GeneratorState& state, const Label& lbl, StatusCode status)
+    {
+        auto& ar = state.assembler;
+        ar.jmp(state.lblExit);
+        ar.bind(lbl);
+        ar.mov(state.regStatus, Imm(status));
+        ar.jmp(state.lblExitFailure);
+    }
+
+    static StatusCode generateHandlerLdmxcsr(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        auto& ar = state.assembler;
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+
+        const auto regTemp = allocateGpReg(state);
+        if (regTemp.hasError())
+        {
+            return regTemp.getError();
+        }
+        const auto regTemp32 = x86::changeRegSize(*regTemp, 32);
+
+        const auto memSrc = getGuestMem(state, instr.operands[0]);
+        if (auto status = performMemoryRead(state, memSrc, 32); status != StatusCode::success)
+        {
+            return status;
+        }
+
+        const auto lblGp = ar.createLabel();
+
+        ar.mov(regTemp32, x86::dword_ptr(state.regStackFrame, state.memoryRWArea));
+        ar.test(regTemp32, Imm(~software::getMxcsrMask()));
+        ar.jnz(lblGp);
+        ar.mov(x86::dword_ptr(state.regCtx, kMxcsrOffset), regTemp32);
+
+        ar.add(x86::qword_ptr(state.regCtx, ctxIpInfo.offset), Imm(instr.decoded.length));
+        ar.mov(state.regStatus, Imm(StatusCode::success));
+
+        emitFaultPath(state, lblGp, StatusCode::exceptionGeneralProtection);
+
+        return StatusCode::success;
+    }
+
+    static StatusCode generateHandlerStmxcsr(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        auto& ar = state.assembler;
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+
+        const auto regTemp = allocateGpReg(state);
+        if (regTemp.hasError())
+        {
+            return regTemp.getError();
+        }
+        const auto regTemp32 = x86::changeRegSize(*regTemp, 32);
+
+        ar.mov(regTemp32, x86::dword_ptr(state.regCtx, kMxcsrOffset));
+
+        const auto memDst = getGuestMem(state, instr.operands[0]);
+        if (auto status = performMemoryWrite(state, memDst, regTemp32, 32); status != StatusCode::success)
+        {
+            return status;
+        }
+
+        ar.add(x86::qword_ptr(state.regCtx, ctxIpInfo.offset), Imm(instr.decoded.length));
+        ar.mov(state.regStatus, Imm(StatusCode::success));
+
+        return StatusCode::success;
+    }
+
+    static void emitFxCall(GeneratorState& state, const void* func, bool is64)
+    {
+        auto& ar = state.assembler;
+        CallSaveRestore callSave(state);
+
+        callSave.saveRaxIfNeeded();
+        callSave.saveRegsForCall();
+
+        ar.mov(x86::rcx, state.regCtx);
+        ar.lea(x86::rdx, x86::qword_ptr(state.regStackFrame, state.fxBufferArea));
+        ar.mov(x86::r8, Imm(is64 ? 1 : 0));
+
+        ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, -32));
+        ar.mov(x86::rax, Imm(func));
+        ar.call(x86::rax);
+        ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, 32));
+
+        callSave.restore();
+    }
+
+    static StatusCode generateHandlerFxsave(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        auto& ar = state.assembler;
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+
+        const bool isRestore = instr.decoded.mnemonic == ZYDIS_MNEMONIC_FXRSTOR
+            || instr.decoded.mnemonic == ZYDIS_MNEMONIC_FXRSTOR64;
+        const bool is64 = instr.decoded.mnemonic == ZYDIS_MNEMONIC_FXSAVE64
+            || instr.decoded.mnemonic == ZYDIS_MNEMONIC_FXRSTOR64;
+
+        const auto regTemp = allocateGpReg(state);
+        if (regTemp.hasError())
+        {
+            return regTemp.getError();
+        }
+
+        const auto mem = getGuestMem(state, instr.operands[0]);
+        constexpr std::int32_t kAreaBitSize = static_cast<std::int32_t>(software::kFxsaveWrittenSize * 8);
+
+        const auto lblGp = ar.createLabel();
+
+        ar.lea(*regTemp, getAddressMem(mem));
+        ar.test(x86::changeRegSize(*regTemp, 32), Imm(15));
+        ar.jnz(lblGp);
+
+        if (isRestore)
+        {
+            if (auto status = performMemoryRead(state, mem, kAreaBitSize, state.fxBufferArea); status != StatusCode::success)
+            {
+                return status;
+            }
+
+            emitFxCall(state, reinterpret_cast<const void*>(&software::fxrstor), is64);
+
+            ar.test(state.regStatus, state.regStatus);
+            ar.jnz(state.lblExitFailure);
+        }
+        else
+        {
+            emitFxCall(state, reinterpret_cast<const void*>(&software::fxsave), is64);
+
+            if (auto status = performBufferWrite(state, mem, kAreaBitSize, state.fxBufferArea); status != StatusCode::success)
+            {
+                return status;
+            }
+        }
+
+        ar.add(x86::qword_ptr(state.regCtx, ctxIpInfo.offset), Imm(instr.decoded.length));
+        ar.mov(state.regStatus, Imm(StatusCode::success));
+
+        emitFaultPath(state, lblGp, StatusCode::exceptionGeneralProtection);
+
+        return StatusCode::success;
+    }
+
+    static StatusCode generateHandlerBitTest(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        const auto& opBase = instr.operands[0];
+        const auto& opOffset = instr.operands[1];
+        if (opBase.type != ZYDIS_OPERAND_TYPE_MEMORY || opOffset.type != ZYDIS_OPERAND_TYPE_REGISTER)
+        {
+            return generateHandlerGeneric(state, instr);
+        }
+
+        auto& ar = state.assembler;
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+
+        const auto bitSize = static_cast<std::int32_t>(opBase.size);
+        const auto bitShift = bitSize == 16 ? 4 : bitSize == 32 ? 5 : 6;
+        const auto byteShift = bitShift - 3;
+
+        auto regAddr = allocateGpReg(state);
+        if (regAddr.hasError())
+        {
+            return regAddr.getError();
+        }
+        auto regDisp = allocateGpReg(state);
+        if (regDisp.hasError())
+        {
+            return regDisp.getError();
+        }
+        auto regValue = allocateGpReg(state);
+        if (regValue.hasError())
+        {
+            return regValue.getError();
+        }
+
+        const auto regOffset = getRemappedReg(state, opOffset.reg.value);
+
+        if (bitSize == 16)
+        {
+            ar.movsx(*regDisp, regOffset);
+        }
+        else if (bitSize == 32)
+        {
+            ar.movsxd(*regDisp, regOffset);
+        }
+        else
+        {
+            ar.mov(*regDisp, regOffset);
+        }
+        ar.sar(*regDisp, Imm(bitShift));
+        ar.shl(*regDisp, Imm(byteShift));
+
+        ar.lea(*regAddr, getAddressMem(getGuestMem(state, opBase)));
+        ar.add(*regAddr, *regDisp);
+
+        Mem memUnit{};
+        memUnit.base = *regAddr;
+        memUnit.bitSize = static_cast<std::uint16_t>(bitSize);
+
+        if (auto status = performMemoryRead(state, memUnit, bitSize); status != StatusCode::success)
+        {
+            return status;
+        }
+
+        const auto regValueSized = x86::changeRegSize(*regValue, bitSize);
+        ar.mov(regValueSized, x86::ptr(bitSize, state.regStackFrame, state.memoryRWArea));
+
+        loadReadFlags(state, instr);
+        ar.emit(instr.decoded.mnemonic, regValueSized, regOffset);
+        storeModifiedFlags(state, instr);
+
+        if (instr.decoded.mnemonic != ZYDIS_MNEMONIC_BT)
+        {
+            if (auto status = performMemoryWrite(state, memUnit, regValueSized, bitSize); status != StatusCode::success)
+            {
+                return status;
+            }
+        }
+
+        ar.add(x86::qword_ptr(state.regCtx, ctxIpInfo.offset), Imm(instr.decoded.length));
+        ar.mov(state.regStatus, Imm(StatusCode::success));
+
+        return StatusCode::success;
+    }
+
+    static StatusCode generateHandlerEnter(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        auto& ar = state.assembler;
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+
+        const auto allocSize = static_cast<std::int64_t>(instr.operands[0].imm.value.u & 0xFFFF);
+        const auto nestingLevel = static_cast<std::int32_t>(instr.operands[1].imm.value.u & 0x1F);
+
+        const auto bitSize = static_cast<std::int32_t>(instr.decoded.operand_width);
+        const auto byteSize = bitSize / 8;
+
+        const auto regSp = getRemappedReg(state, ZYDIS_REGISTER_RSP);
+        const auto regBp = getRemappedReg(state, ZYDIS_REGISTER_RBP);
+
+        auto regFrame = allocateGpReg(state);
+        if (regFrame.hasError())
+        {
+            return regFrame.getError();
+        }
+        auto regValue = allocateGpReg(state);
+        if (regValue.hasError())
+        {
+            return regValue.getError();
+        }
+
+        const auto regBpSized = x86::changeRegSize(regBp, bitSize);
+        const auto regFrameSized = x86::changeRegSize(*regFrame, bitSize);
+        const auto regValueSized = x86::changeRegSize(*regValue, bitSize);
+
+        if (auto status = pushToStack(state, regBpSized, bitSize); status != StatusCode::success)
+        {
+            return status;
+        }
+
+        ar.mov(*regFrame, regSp);
+
+        if (nestingLevel > 1)
+        {
+            auto regPtr = allocateGpReg(state);
+            if (regPtr.hasError())
+            {
+                return regPtr.getError();
+            }
+            auto regCount = allocateGpReg(state);
+            if (regCount.hasError())
+            {
+                return regCount.getError();
+            }
+
+            const auto regCount32 = x86::changeRegSize(*regCount, 32);
+            const auto lblLoop = ar.createLabel();
+
+            ar.mov(*regPtr, regBp);
+            ar.mov(regCount32, Imm(nestingLevel - 1));
+
+            ar.bind(lblLoop);
+            ar.sub(*regPtr, Imm(byteSize));
+
+            Mem memPrev{};
+            memPrev.base = *regPtr;
+            memPrev.bitSize = static_cast<std::uint16_t>(bitSize);
+
+            if (auto status = performMemoryRead(state, memPrev, bitSize); status != StatusCode::success)
+            {
+                return status;
+            }
+
+            ar.mov(regValueSized, x86::ptr(bitSize, state.regStackFrame, state.memoryRWArea));
+
+            if (auto status = pushToStack(state, regValueSized, bitSize); status != StatusCode::success)
+            {
+                return status;
+            }
+
+            ar.dec(regCount32);
+            ar.jnz(lblLoop);
+        }
+
+        if (nestingLevel > 0)
+        {
+            if (auto status = pushToStack(state, regFrameSized, bitSize); status != StatusCode::success)
+            {
+                return status;
+            }
+        }
+
+        ar.mov(regBpSized, regFrameSized);
+        if (allocSize != 0)
+        {
+            ar.sub(regSp, Imm(allocSize));
+        }
+
+        ar.add(x86::qword_ptr(state.regCtx, ctxIpInfo.offset), Imm(instr.decoded.length));
+        ar.mov(state.regStatus, Imm(StatusCode::success));
+
+        return StatusCode::success;
+    }
+
+    static void adjustStringRegs(GeneratorState& state, std::initializer_list<Reg> regs, std::int32_t byteSize)
+    {
+        auto& ar = state.assembler;
+        const auto ctxFlagsInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RFLAGS);
+
+        const auto lblDec = ar.createLabel();
+        const auto lblCont = ar.createLabel();
+
+        ar.bt(x86::dword_ptr(state.regCtx, ctxFlagsInfo.offset), Imm(10));
+        ar.jc(lblDec);
+
+        for (const auto reg : regs)
+        {
+            ar.add(reg, Imm(byteSize));
+        }
+        ar.jmp(lblCont);
+
+        ar.bind(lblDec);
+        for (const auto reg : regs)
+        {
+            ar.sub(reg, Imm(byteSize));
+        }
+
+        ar.bind(lblCont);
+    }
+
+    static Mem getStringBufferMem(GeneratorState& state, std::int32_t bitSize)
+    {
+        Mem bufferMem{};
+        bufferMem.base = state.regStackFrame;
+        bufferMem.disp = state.memoryRWArea;
+        bufferMem.bitSize = bitSize;
+        return bufferMem;
+    }
+
+    static StatusCode generateHandlerMovs(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        if (instr.decoded.operand_count_visible != 0)
+        {
+            return generateHandlerGeneric(state, instr);
+        }
+
+        auto& ar = state.assembler;
+
+        const auto baseReg = state.regCtx;
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+        const auto regStatus = state.regStatus;
+
+        const auto regSi = getRemappedReg(state, ZYDIS_REGISTER_RSI);
+        const auto regDi = getRemappedReg(state, ZYDIS_REGISTER_RDI);
+
+        const auto bitSize = instr.decoded.operand_width;
+        const auto byteSize = bitSize / 8;
+
+        const auto regTemp = allocateGpReg(state);
+        if (regTemp.hasError())
+        {
+            return regTemp.getError();
+        }
+        const auto sizedTemp = x86::changeRegSize(*regTemp, bitSize);
+
+        const bool hasRep = (instr.decoded.attributes & ZYDIS_ATTRIB_HAS_REP) != 0;
+
+        Label lblEnd, lblLoop;
+        if (hasRep)
+        {
+            const auto regCx = getRemappedReg(state, ZYDIS_REGISTER_RCX);
+
+            lblEnd = ar.createLabel();
+            lblLoop = ar.createLabel();
+
+            ar.test(regCx, regCx);
+            ar.jz(lblEnd);
+
+            ar.bind(lblLoop);
+        }
+
+        Mem memSrc{};
+        memSrc.base = regSi;
+        memSrc.bitSize = bitSize;
+
+        if (auto status = performMemoryRead(state, memSrc, bitSize); status != StatusCode::success)
+        {
+            return status;
+        }
+
+        ar.mov(sizedTemp, getStringBufferMem(state, bitSize));
+
+        Mem memDst{};
+        memDst.base = regDi;
+        memDst.bitSize = bitSize;
+
+        if (auto status = performMemoryWrite(state, memDst, sizedTemp, bitSize); status != StatusCode::success)
+        {
+            return status;
+        }
+
+        adjustStringRegs(state, { regSi, regDi }, byteSize);
+
+        if (hasRep)
+        {
+            const auto regCx = getRemappedReg(state, ZYDIS_REGISTER_RCX);
+            ar.dec(regCx);
+            ar.jnz(lblLoop);
+
+            ar.bind(lblEnd);
+        }
+
+        ar.add(x86::qword_ptr(baseReg, ctxIpInfo.offset), Imm(instr.decoded.length));
+        ar.mov(regStatus, Imm(StatusCode::success));
+
+        return StatusCode::success;
+    }
+
+    static StatusCode generateHandlerCmps(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        if (instr.decoded.operand_count_visible != 0)
+        {
+            return generateHandlerGeneric(state, instr);
+        }
+
+        if ((instr.decoded.attributes & (ZYDIS_ATTRIB_HAS_REPE | ZYDIS_ATTRIB_HAS_REPNE)) != 0)
+        {
+            return StatusCode::invalidInstruction;
+        }
+
+        auto& ar = state.assembler;
+
+        const auto baseReg = state.regCtx;
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+        const auto regStatus = state.regStatus;
+
+        const auto regSi = getRemappedReg(state, ZYDIS_REGISTER_RSI);
+        const auto regDi = getRemappedReg(state, ZYDIS_REGISTER_RDI);
+
+        const auto bitSize = instr.decoded.operand_width;
+        const auto byteSize = bitSize / 8;
+
+        const auto regTemp = allocateGpReg(state);
+        if (regTemp.hasError())
+        {
+            return regTemp.getError();
+        }
+        const auto sizedTemp = x86::changeRegSize(*regTemp, bitSize);
+
+        Mem memSrc{};
+        memSrc.base = regSi;
+        memSrc.bitSize = bitSize;
+
+        if (auto status = performMemoryRead(state, memSrc, bitSize); status != StatusCode::success)
+        {
+            return status;
+        }
+
+        ar.mov(sizedTemp, getStringBufferMem(state, bitSize));
+
+        Mem memDst{};
+        memDst.base = regDi;
+        memDst.bitSize = bitSize;
+
+        if (auto status = performMemoryRead(state, memDst, bitSize); status != StatusCode::success)
+        {
+            return status;
+        }
+
+        loadReadFlags(state, instr);
+        ar.cmp(sizedTemp, getStringBufferMem(state, bitSize));
+        storeModifiedFlags(state, instr);
+        ar.cld();
+
+        adjustStringRegs(state, { regSi, regDi }, byteSize);
+
+        ar.add(x86::qword_ptr(baseReg, ctxIpInfo.offset), Imm(instr.decoded.length));
+        ar.mov(regStatus, Imm(StatusCode::success));
+
+        return StatusCode::success;
+    }
+
+    static StatusCode generateHandlerScas(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        if ((instr.decoded.attributes & (ZYDIS_ATTRIB_HAS_REPE | ZYDIS_ATTRIB_HAS_REPNE)) != 0)
+        {
+            return StatusCode::invalidInstruction;
+        }
+
+        auto& ar = state.assembler;
+
+        const auto baseReg = state.regCtx;
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+        const auto regStatus = state.regStatus;
+
+        const auto regDi = getRemappedReg(state, ZYDIS_REGISTER_RDI);
+        const auto regAx = getRemappedReg(state, ZYDIS_REGISTER_RAX);
+
+        const auto bitSize = instr.decoded.operand_width;
+        const auto byteSize = bitSize / 8;
+
+        const auto sizedAx = x86::changeRegSize(regAx, bitSize);
+
+        Mem memDst{};
+        memDst.base = regDi;
+        memDst.bitSize = bitSize;
+
+        if (auto status = performMemoryRead(state, memDst, bitSize); status != StatusCode::success)
+        {
+            return status;
+        }
+
+        loadReadFlags(state, instr);
+        ar.cmp(sizedAx, getStringBufferMem(state, bitSize));
+        storeModifiedFlags(state, instr);
+        ar.cld();
+
+        adjustStringRegs(state, { regDi }, byteSize);
+
+        ar.add(x86::qword_ptr(baseReg, ctxIpInfo.offset), Imm(instr.decoded.length));
+        ar.mov(regStatus, Imm(StatusCode::success));
+
+        return StatusCode::success;
+    }
+
     static constexpr auto kBodyHandlers = std::invoke([]() {
         //
         std::array<BodyGeneratorHandler, ZYDIS_MNEMONIC_MAX_VALUE> handlers{};
@@ -1075,6 +2046,38 @@ namespace zyemu::codegen
         assignHandler(ZYDIS_MNEMONIC_STOSW, generateHandlerStos);
         assignHandler(ZYDIS_MNEMONIC_STOSD, generateHandlerStos);
         assignHandler(ZYDIS_MNEMONIC_STOSQ, generateHandlerStos);
+
+        assignHandler(ZYDIS_MNEMONIC_BT, generateHandlerBitTest);
+        assignHandler(ZYDIS_MNEMONIC_BTS, generateHandlerBitTest);
+        assignHandler(ZYDIS_MNEMONIC_BTR, generateHandlerBitTest);
+        assignHandler(ZYDIS_MNEMONIC_BTC, generateHandlerBitTest);
+
+        assignHandler(ZYDIS_MNEMONIC_ENTER, generateHandlerEnter);
+
+        assignHandler(ZYDIS_MNEMONIC_LDMXCSR, generateHandlerLdmxcsr);
+        assignHandler(ZYDIS_MNEMONIC_VLDMXCSR, generateHandlerLdmxcsr);
+        assignHandler(ZYDIS_MNEMONIC_STMXCSR, generateHandlerStmxcsr);
+        assignHandler(ZYDIS_MNEMONIC_VSTMXCSR, generateHandlerStmxcsr);
+
+        assignHandler(ZYDIS_MNEMONIC_FXSAVE, generateHandlerFxsave);
+        assignHandler(ZYDIS_MNEMONIC_FXSAVE64, generateHandlerFxsave);
+        assignHandler(ZYDIS_MNEMONIC_FXRSTOR, generateHandlerFxsave);
+        assignHandler(ZYDIS_MNEMONIC_FXRSTOR64, generateHandlerFxsave);
+
+        assignHandler(ZYDIS_MNEMONIC_MOVSB, generateHandlerMovs);
+        assignHandler(ZYDIS_MNEMONIC_MOVSW, generateHandlerMovs);
+        assignHandler(ZYDIS_MNEMONIC_MOVSD, generateHandlerMovs);
+        assignHandler(ZYDIS_MNEMONIC_MOVSQ, generateHandlerMovs);
+
+        assignHandler(ZYDIS_MNEMONIC_CMPSB, generateHandlerCmps);
+        assignHandler(ZYDIS_MNEMONIC_CMPSW, generateHandlerCmps);
+        assignHandler(ZYDIS_MNEMONIC_CMPSD, generateHandlerCmps);
+        assignHandler(ZYDIS_MNEMONIC_CMPSQ, generateHandlerCmps);
+
+        assignHandler(ZYDIS_MNEMONIC_SCASB, generateHandlerScas);
+        assignHandler(ZYDIS_MNEMONIC_SCASW, generateHandlerScas);
+        assignHandler(ZYDIS_MNEMONIC_SCASD, generateHandlerScas);
+        assignHandler(ZYDIS_MNEMONIC_SCASQ, generateHandlerScas);
 
         return handlers;
     });

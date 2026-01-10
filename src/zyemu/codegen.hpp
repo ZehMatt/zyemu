@@ -49,6 +49,16 @@ namespace zyemu::codegen
         // Offset of memory spill area, right after saved non-volatile registers.
         std::int32_t memoryRWArea{};
 
+        std::int32_t x87SaveArea{};
+
+        std::int32_t x87PointerArea{};
+
+        std::int32_t x87BufferArea{};
+
+        std::int32_t mxcsrArea{};
+
+        std::int32_t fxBufferArea{};
+
         // Mapping from instruction to host.
         sfl::static_flat_map<Reg, Reg, 8> regRemap{};
 
@@ -83,7 +93,85 @@ namespace zyemu::codegen
         std::uint32_t flagsModified{};
     };
 
-    using BodyGeneratorHandler = StatusCode (*)(GeneratorState& state, const DecodedInstruction& instr);
+    inline bool isX87Instruction(const DecodedInstruction& instr)
+    {
+        return instr.decoded.meta.isa_ext == ZYDIS_ISA_EXT_X87;
+    }
+
+    inline bool usesX87State(const DecodedInstruction& instr)
+    {
+        if (isX87Instruction(instr) || instr.decoded.meta.isa_ext == ZYDIS_ISA_EXT_MMX)
+        {
+            return true;
+        }
+
+        for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
+        {
+            const auto& op = instr.operands[i];
+            if (op.type == ZYDIS_OPERAND_TYPE_REGISTER && ZydisRegisterGetClass(op.reg.value) == ZYDIS_REGCLASS_MMX)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    inline bool usesMxcsr(const DecodedInstruction& instr)
+    {
+        switch (instr.decoded.meta.isa_ext)
+        {
+            case ZYDIS_ISA_EXT_SSE:
+            case ZYDIS_ISA_EXT_SSE2:
+            case ZYDIS_ISA_EXT_SSE3:
+            case ZYDIS_ISA_EXT_SSE4:
+            case ZYDIS_ISA_EXT_SSE4A:
+            case ZYDIS_ISA_EXT_SSSE3:
+            case ZYDIS_ISA_EXT_AVX:
+            case ZYDIS_ISA_EXT_AVX2:
+            case ZYDIS_ISA_EXT_AVX512EVEX:
+            case ZYDIS_ISA_EXT_AVX512VEX:
+            case ZYDIS_ISA_EXT_F16C:
+            case ZYDIS_ISA_EXT_FMA:
+            case ZYDIS_ISA_EXT_FMA4:
+            case ZYDIS_ISA_EXT_XOP:
+                return true;
+            default:
+                break;
+        }
+        return false;
+    }
+
+    inline bool isFxsaveFamily(ZydisMnemonic mnemonic)
+    {
+        switch (mnemonic)
+        {
+            case ZYDIS_MNEMONIC_FXSAVE:
+            case ZYDIS_MNEMONIC_FXSAVE64:
+            case ZYDIS_MNEMONIC_FXRSTOR:
+            case ZYDIS_MNEMONIC_FXRSTOR64:
+                return true;
+            default:
+                break;
+        }
+        return false;
+    }
+
+    inline bool hasLargeX87MemoryOperand(const DecodedInstruction& instr)
+    {
+        for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
+        {
+            const auto& op = instr.operands[i];
+            if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.size > 80)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    using BodyGeneratorHandler =StatusCode (*)(GeneratorState& state, const DecodedInstruction& instr);
 
     Reg getRemappedReg(GeneratorState& state, Reg reg);
 

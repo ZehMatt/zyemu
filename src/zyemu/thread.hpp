@@ -60,6 +60,35 @@ namespace zyemu
 
     inline RegInfo getContextRegInfo(ZydisMachineMode mode, ZydisRegister reg)
     {
+        const auto getX87WordInfo = [](std::uint16_t fieldOffset) {
+            const std::uint16_t regOffset = offsetof(detail::ThreadContext, x87) + fieldOffset;
+            return RegInfo{
+                .offset = regOffset,
+                .bitSize = 16,
+                .base = regOffset,
+                .largeBitSize = 16,
+            };
+        };
+
+        switch (reg)
+        {
+            case ZYDIS_REGISTER_X87CONTROL:
+                return getX87WordInfo(offsetof(detail::X87State, control));
+            case ZYDIS_REGISTER_X87STATUS:
+                return getX87WordInfo(offsetof(detail::X87State, status));
+            case ZYDIS_REGISTER_X87TAG:
+                return getX87WordInfo(offsetof(detail::X87State, tag));
+            case ZYDIS_REGISTER_MXCSR:
+                return RegInfo{
+                    .offset = offsetof(detail::ThreadContext, mxcsr),
+                    .bitSize = 32,
+                    .base = offsetof(detail::ThreadContext, mxcsr),
+                    .largeBitSize = 32,
+                };
+            default:
+                break;
+        }
+
         const std::uint16_t regSize = ZydisRegisterGetWidth(mode, reg);
         const ZydisRegister largeReg = ZydisRegisterGetLargestEnclosing(mode, reg);
         const std::uint16_t largeBitSize = ZydisRegisterGetWidth(mode, largeReg);
@@ -114,12 +143,12 @@ namespace zyemu
             }
             case ZydisRegisterClass::ZYDIS_REGCLASS_MMX:
             {
-                const std::uint16_t baseOffset = offsetof(detail::ThreadContext, mmxRegs);
+                const std::uint16_t baseOffset = offsetof(detail::ThreadContext, x87) + offsetof(detail::X87State, regs);
                 const std::uint16_t regId = ZydisRegisterGetId(reg);
-                const std::uint16_t regOffset = baseOffset + (regId * largeByteSize);
+                const std::uint16_t regOffset = baseOffset + (regId * sizeof(detail::X87State::Reg));
                 const std::uint16_t regOffsetWithLocal = regOffset;
 
-                assert(regOffset - baseOffset < sizeof(detail::ThreadContext::mmxRegs));
+                assert(regOffset - baseOffset < sizeof(detail::X87State::regs));
 
                 return RegInfo{
                     .offset = regOffsetWithLocal,
@@ -130,12 +159,12 @@ namespace zyemu
             }
             case ZydisRegisterClass::ZYDIS_REGCLASS_X87:
             {
-                const std::uint16_t baseOffset = offsetof(detail::ThreadContext, x87Regs);
+                const std::uint16_t baseOffset = offsetof(detail::ThreadContext, x87) + offsetof(detail::X87State, regs);
                 const std::uint16_t regId = ZydisRegisterGetId(reg);
                 const std::uint16_t regOffset = baseOffset + (regId * largeByteSize);
                 const std::uint16_t regOffsetWithLocal = regOffset;
 
-                assert(regOffset - baseOffset < sizeof(detail::ThreadContext::x87Regs));
+                assert(regOffset - baseOffset < sizeof(detail::X87State::regs));
 
                 return RegInfo{
                     .offset = regOffsetWithLocal,

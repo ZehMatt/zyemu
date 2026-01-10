@@ -60,7 +60,7 @@ static void testBasicMov()
 
     std::uint64_t testValue{ 0x1AF20384ECAB27F };
 
-    zyemu::CPU ctx{};
+    zyemu::Context ctx{};
     ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
     ctx.setMemReadHandler(memReadHandler, nullptr);
     ctx.setMemWriteHandler(memWriteHandler, nullptr);
@@ -101,7 +101,7 @@ static void testMemoryRead()
     std::uint64_t testValue{ 0x1AF20384ECAB27F };
     std::memcpy(kStackSpace + kStackBaseOffset, &testValue, sizeof(testValue));
 
-    zyemu::CPU ctx{};
+    zyemu::Context ctx{};
     ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
     ctx.setMemReadHandler(memReadHandler, nullptr);
     ctx.setMemWriteHandler(memWriteHandler, nullptr);
@@ -140,7 +140,7 @@ static void testMemoryWrite()
 
     std::memset(kStackSpace, 0xCC, sizeof(kStackSpace));
 
-    zyemu::CPU ctx{};
+    zyemu::Context ctx{};
     ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
     ctx.setMemReadHandler(memReadHandler, nullptr);
     ctx.setMemWriteHandler(memWriteHandler, nullptr);
@@ -185,7 +185,7 @@ static void testBranchJnz()
 
     std::memcpy(kShellCode, kTestShellCode, sizeof(kTestShellCode));
 
-    zyemu::CPU ctx{};
+    zyemu::Context ctx{};
     ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
     ctx.setMemReadHandler(memReadHandler, nullptr);
     ctx.setMemWriteHandler(memWriteHandler, nullptr);
@@ -245,7 +245,7 @@ static void testPushReg64()
 
     std::uint64_t testValue{ 0x1AF20384ECAB27F };
 
-    zyemu::CPU ctx{};
+    zyemu::Context ctx{};
     ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
     ctx.setMemReadHandler(memReadHandler, nullptr);
     ctx.setMemWriteHandler(memWriteHandler, nullptr);
@@ -286,7 +286,7 @@ static void testPopReg64()
 
     std::uint64_t testValue{ 0x1AF20384ECAB27F };
 
-    zyemu::CPU ctx{};
+    zyemu::Context ctx{};
     ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
     ctx.setMemReadHandler(memReadHandler, nullptr);
     ctx.setMemWriteHandler(memWriteHandler, nullptr);
@@ -325,7 +325,7 @@ static void testCall()
 
     std::memcpy(kShellCode, kTestShellCode, sizeof(kTestShellCode));
 
-    zyemu::CPU ctx{};
+    zyemu::Context ctx{};
     ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
     ctx.setMemReadHandler(memReadHandler, nullptr);
     ctx.setMemWriteHandler(memWriteHandler, nullptr);
@@ -363,7 +363,7 @@ static void testRet()
 
     std::memcpy(kShellCode, kTestShellCode, sizeof(kTestShellCode));
 
-    zyemu::CPU ctx{};
+    zyemu::Context ctx{};
     ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
     ctx.setMemReadHandler(memReadHandler, nullptr);
     ctx.setMemWriteHandler(memWriteHandler, nullptr);
@@ -403,7 +403,7 @@ static void testStepSpeed()
 
     std::memcpy(kShellCode, kTestShellCode, sizeof(kTestShellCode));
 
-    zyemu::CPU ctx{};
+    zyemu::Context ctx{};
     ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
     ctx.setMemReadHandler(memReadHandler, nullptr);
     ctx.setMemWriteHandler(memWriteHandler, nullptr);

@@ -267,6 +267,32 @@ namespace zyemu::codegen
         state.lblExit = state.assembler.createLabel();
         state.lblExitFailure = state.assembler.createLabel();
 
+        state.stackFrameSize = 256;
+        if (usesX87State(instr))
+        {
+            state.x87SaveArea = state.stackFrameSize;
+            state.x87PointerArea = state.x87SaveArea + sizeof(detail::X87State);
+            state.stackFrameSize += 128;
+
+            if (isX87Instruction(instr) && hasLargeX87MemoryOperand(instr))
+            {
+                state.x87BufferArea = state.stackFrameSize;
+                state.stackFrameSize += 112;
+            }
+        }
+
+        if (usesMxcsr(instr))
+        {
+            state.mxcsrArea = state.stackFrameSize;
+            state.stackFrameSize += 16;
+        }
+
+        if (isFxsaveFamily(instr.decoded.mnemonic))
+        {
+            state.fxBufferArea = state.stackFrameSize;
+            state.stackFrameSize += 512;
+        }
+
         if (auto res = initFreeRegs(state); res != StatusCode::success)
         {
             return res;
@@ -359,17 +385,42 @@ namespace zyemu::codegen
             }
         }
 
+        bool usesGp8Hi = false;
+        for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
+        {
+            const auto& op = instr.operands[i];
+            if (op.type == ZYDIS_OPERAND_TYPE_REGISTER && Reg{ op.reg.value }.isGp8Hi())
+            {
+                usesGp8Hi = true;
+            }
+        }
+
+        const auto allocateMemGpReg = [&]() -> Result<Reg> {
+            if (usesGp8Hi)
+            {
+                for (const auto reg : { x86::rbx, x86::rcx, x86::rdx, x86::rax })
+                {
+                    if (std::ranges::contains(state.freeGpRegs, reg))
+                    {
+                        return allocateGpReg(state, reg);
+                    }
+                }
+            }
+            return allocateGpReg(state);
+        };
+
         // Allocate registers for memory operations.
         for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
         {
             const auto& op = instr.operands[i];
-            if (op.type == ZYDIS_OPERAND_TYPE_MEMORY)
+            if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.type != ZYDIS_MEMOP_TYPE_AGEN)
             {
-                if (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)
+                if ((op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)
+                    || (usesGp8Hi && instr.operandKind[i] == OperandKind::Gp))
                 {
                     if (instr.operandKind[i] == OperandKind::Gp)
                     {
-                        if (auto reg = allocateGpReg(state); reg.hasError())
+                        if (auto reg = allocateMemGpReg(); reg.hasError())
                         {
                             return reg.getError();
                         }
@@ -446,8 +497,6 @@ namespace zyemu::codegen
         // ecx/rcx is the context register upon entry.
         const auto baseReg = state.regCtx;
         const auto frameReg = state.regStackFrame;
-
-        state.stackFrameSize = 256;
 
         // Home area prologue.
         ar.bind(state.lblPrologue);
@@ -586,7 +635,7 @@ namespace zyemu::codegen
                 }
             }
         }
-        
+
         ar.bind(state.lblExitFailure);
 
         // Move status into eax/rax.
@@ -735,6 +784,17 @@ namespace zyemu::codegen
                 }
                 break;
             }
+            case ZYDIS_MNEMONIC_MOVSS:
+            case ZYDIS_MNEMONIC_MOVSD:
+            {
+                if (instr.decoded.operand_count > 1 && instr.operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER
+                    && instr.operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER
+                    && ZydisRegisterGetClass(instr.operands[0].reg.value) == ZYDIS_REGCLASS_XMM)
+                {
+                    instr.operands[0].actions |= ZYDIS_OPERAND_ACTION_READ;
+                }
+                break;
+            }
         }
 
         // Adjust rip-rel memory operands to have absolute immediate.
@@ -786,6 +846,11 @@ namespace zyemu::codegen
                             break;
                     }
                 }
+            }
+
+            if (usedOperandKind == OperandKind::Invalid)
+            {
+                usedOperandKind = OperandKind::Gp;
             }
 
             // Handle memory operands.
@@ -842,12 +907,28 @@ namespace zyemu::codegen
         }
 
         auto* cacheRegion = *cacheRegionRes;
-        const auto baseAddress = cacheRegion->base + cacheRegion->size;
-        const auto cacheData = cacheRegion->data + cacheRegion->size;
-        const auto remainingSize = cacheRegion->capacity - cacheRegion->size;
+        auto baseAddress = cacheRegion->base + cacheRegion->size;
+        auto cacheData = cacheRegion->data + cacheRegion->size;
+        auto remainingSize = cacheRegion->capacity - cacheRegion->size;
 
         // Encode all instructions.
         auto encodeRes = state.assembler.finalize(cpuState->mode, baseAddress, cacheData, remainingSize);
+        if (!encodeRes && encodeRes.getError() == StatusCode::bufferTooSmall)
+        {
+            cacheRegionRes = codecache::getCacheRegion(cpuState, remainingSize + 1);
+            if (!cacheRegionRes)
+            {
+                return cacheRegionRes.getError();
+            }
+
+            cacheRegion = *cacheRegionRes;
+            baseAddress = cacheRegion->base + cacheRegion->size;
+            cacheData = cacheRegion->data + cacheRegion->size;
+            remainingSize = cacheRegion->capacity - cacheRegion->size;
+
+            encodeRes = state.assembler.finalize(cpuState->mode, baseAddress, cacheData, remainingSize);
+        }
+
         if (!encodeRes)
         {
             return StatusCode::invalidInstruction;
@@ -860,10 +941,17 @@ namespace zyemu::codegen
         detail::CacheEntry entry{};
         entry.address = ip;
         entry.cacheAddress = baseAddress;
-        entry.size = *encodeRes;
+        entry.size = static_cast<std::uint32_t>(*encodeRes);
+        entry.mnemonic = decoded->decoded.mnemonic;
         entry.func = reinterpret_cast<detail::CodeCacheFunc>(baseAddress);
+        entry.instrData = instrData;
 
-        cpuState->cacheEntries[instrData] = entry;
+        // Insert into the cache.
+#ifndef NEW_CACHE_LOOKUP
+        cpuState->cacheEntries[ip] = entry;
+#else
+        cpuState->cacheEntries.insert(ip, entry);
+#endif
 
         return entry.func;
     }

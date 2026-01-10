@@ -1,5 +1,8 @@
 #pragma once
 
+#include "hashmap.hpp"
+#include "platform.hpp"
+
 #include <Zydis/Decoder.h>
 #include <array>
 #include <map>
@@ -21,6 +24,26 @@ namespace zyemu
             running,
         };
 
+        struct X87State
+        {
+            using Reg = std::array<std::byte, 10>;
+
+            std::uint16_t control{ 0x037F };
+            std::uint16_t reserved0{};
+            std::uint16_t status{};
+            std::uint16_t reserved1{};
+            std::uint16_t tag{ 0xFFFF };
+            std::uint16_t reserved2{};
+            std::uint32_t instrPointer{};
+            std::uint16_t instrSelector{};
+            std::uint16_t opcode{};
+            std::uint32_t dataPointer{};
+            std::uint16_t dataSelector{};
+            std::uint16_t reserved3{};
+            std::array<Reg, 8> regs{};
+        };
+        static_assert(sizeof(X87State) == 108);
+
         struct ThreadContext
         {
             // We use the largest possible size as its backwards compatible with smaller registers.
@@ -39,8 +62,10 @@ namespace zyemu
             std::uint64_t rip{};
             std::uint64_t flags{};
             std::array<GpReg, 16> gpRegs{};
-            std::array<MmxReg, 8> mmxRegs{};
-            std::array<X87Reg, 8> x87Regs{};
+            X87State x87{};
+            std::uint64_t x87InstrPointer64{};
+            std::uint64_t x87DataPointer64{};
+            std::uint32_t mxcsr{ 0x1F80 };
             std::array<ZmmReg, 32> zmmRegs{};
             std::array<TmmReg, 8> tmmRegs{};
             std::array<KReg, 8> kRegs{};
@@ -62,27 +87,24 @@ namespace zyemu
 
         using CodeCacheFunc = StatusCode(ZYEMU_FASTCALL*)(ThreadContext* th);
 
-        struct CacheEntry
-        {
-            std::uint64_t address{};
-            std::uint64_t cacheAddress{};
-            std::uint64_t size{};
-            CodeCacheFunc func{};
-        };
-
         // First byte is the length of the instruction followed by the instruction data.
-        union InstructionData
-        {
-            struct
-            {
-                std::uint64_t low;
-                std::uint64_t high;
-            };
+        using InstructionBytes = std::array<std::byte, 15>;
 
-            struct
+        struct InstructionData
+        {
+            union
             {
-                std::uint8_t length;
-                std::array<std::byte, 15> data;
+                struct
+                {
+                    std::uint8_t length;
+                    InstructionBytes data;
+                };
+
+                struct
+                {
+                    std::uint64_t low;
+                    std::uint64_t high;
+                };
             };
 
             constexpr bool operator==(const InstructionData& other) const
@@ -106,19 +128,20 @@ namespace zyemu
             }
         };
 
-        struct InstructionDataHash
+        struct CacheEntry
         {
-            using is_transparent = void; // enable heterogeneous overloads
-            using is_avalanching = void; // mark class as high quality avalanching hash
+            std::uint64_t address{};
+            std::uint64_t cacheAddress{};
+            std::uint32_t size{};
+            ZydisMnemonic mnemonic{};
+            CodeCacheFunc func{};
+            InstructionData instrData{};
+        };
 
-            constexpr std::size_t operator()(const InstructionData& data) const noexcept
-            {
-                std::size_t hash = data.low >> 32;
-                hash ^= data.low & 0xFFFFFFF;
-                hash ^= data.high >> 32;
-                hash ^= data.high & 0xFFFFFFF;
-                return hash;
-            }
+        struct InstructionHookEntry
+        {
+            InstructionHook callback{};
+            void* userData{};
         };
 
         struct CPUState
@@ -128,6 +151,7 @@ namespace zyemu
             ZydisDecoder ldeDecoder{};
 
             sfl::segmented_vector<ThreadData, 16> threads{};
+            std::array<InstructionHookEntry, ZYDIS_MNEMONIC_MAX_VALUE + 1> instrHooks{};
 
             MemoryReadHandler memReadHandler{};
             void* memReadUserData{};
@@ -136,7 +160,7 @@ namespace zyemu
             void* memWriteUserData{};
 
             sfl::small_vector<CacheRegion, 64> cacheRegions{};
-            std::map<InstructionData, CacheEntry> cacheEntries{};
+            HashMap<std::uint64_t, CacheEntry> cacheEntries{};
         };
 
     } // namespace detail

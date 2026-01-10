@@ -1,111 +1,69 @@
-#pragma once
-
 #include "testdata.hpp"
 
+#include <Zydis/Zydis.h>
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
-#include <iostream>
-#include <map>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <mutex>
+#include <optional>
+#include <print>
+#include <sfl/small_vector.hpp>
+#include <string_view>
+#include <thread>
+#include <zyemu/zyemu.hpp>
 
 namespace zyemu::tests
 {
-    // Static file stream cache to avoid reopening files multiple times.
-    static std::map<std::string, std::ifstream> _fileStreams;
-
-    namespace detail
+    namespace
     {
-        static constexpr std::string_view kInstrPrefix = "instr:";
-        static constexpr std::string_view kInPrefix = "in:";
-        static constexpr std::string_view kOutPrefix = "out:";
-        static constexpr std::string_view kExceptionPrefix = "exception:";
-        static constexpr std::string_view kSegmentSeparator = "|";
-        static constexpr std::string_view kDataSeparator = ",";
-        static constexpr std::string_view kGroupSeparator = ";";
+        constexpr std::string_view kTestDataDirectory =
+            "H:/TestData/x86-instruction-test-vectors/raw/Intel_R_Core_TM_i7_8700K_CPU_3_70GHz_f6m158s10";
 
-        inline sfl::small_vector<std::string_view, 8> split(std::string_view haystack, std::string_view delim)
+        constexpr std::size_t kMaxReportedFailures = 10;
+
+        constexpr std::uint64_t kMemoryBase = 0x0000000004000000;
+        constexpr std::size_t kMemorySize = 0x1000;
+        constexpr int kMemoryFill = 0xCC;
+        constexpr std::size_t kScratchBegin = 0x380;
+        constexpr std::size_t kScratchEnd = 0x580;
+        constexpr std::uint32_t kHarnessFlagsMask = 0x200FD7;
+        constexpr std::size_t kCpuidApicIdByte = 3;
+
+        using RawData = sfl::small_vector<std::byte, 32>;
+        using IndexList = sfl::small_vector<std::uint32_t, 8>;
+
+        struct Location
         {
-            sfl::small_vector<std::string_view, 8> tokens{};
-            std::size_t pos{};
-            while ((pos = haystack.find(delim)) != std::string::npos)
-            {
-                tokens.push_back(haystack.substr(0, pos));
-                haystack.remove_prefix(pos + delim.size());
-            }
-            if (!haystack.empty())
-                tokens.push_back(haystack);
-            return tokens;
-        }
+            ZydisRegister reg{};
+            std::uint64_t address{};
+        };
 
-        static inline std::optional<std::uint64_t> decodeHexValue(std::string_view str)
+        using LocationList = sfl::small_vector<Location, 8>;
+
+        struct Worker
         {
-            if (!str.starts_with("0x"))
-                return std::nullopt;
+            std::array<std::byte, kMemorySize> memory{};
+            zyemu::Context ctx{};
+            ZydisDecoder decoder{};
+        };
 
-            str.remove_prefix(2);
-
-            std::uint64_t value{};
-            auto [ptr, ec] = std::from_chars(str.data(), str.data() + str.size(), value, 16);
-
-            if (ec != std::errc{} || ptr != str.data() + str.size())
-                return std::nullopt;
-
-            return value;
-        }
-
-        static inline std::optional<std::uint32_t> decodeNumber(std::string_view str)
+        struct FileResult
         {
-            std::uint32_t value{};
-            auto [ptr, ec] = std::from_chars(str.data(), str.data() + str.size(), value, 10);
+            std::string name;
+            std::size_t total{};
+            std::size_t passed{};
+            std::vector<std::string> failures;
+            std::string error;
+        };
 
-            if (ec != std::errc{} || ptr != str.data() + str.size())
-                return std::nullopt;
-
-            return value;
-        }
-
-        static inline std::optional<RawData> decodeHexData(std::string_view str)
-        {
-            if (!str.starts_with("#"))
-                return std::nullopt;
-
-            str.remove_prefix(1);
-
-            if (str.size() % 2 != 0) // must be even length for full bytes
-                return std::nullopt;
-
-            RawData data;
-            data.reserve(str.size() / 2);
-
-            while (!str.empty())
-            {
-                std::uint32_t byte{};
-                auto [ptr, ec] = std::from_chars(str.data(), str.data() + 2, byte, 16);
-                if (ec != std::errc{})
-                    return std::nullopt;
-
-                data.push_back(static_cast<std::byte>(byte));
-                str.remove_prefix(2);
-            }
-
-            return data;
-        }
-
-        static inline std::string_view trim(std::string_view str)
-        {
-            while (str.starts_with(" ") || str.starts_with("\t"))
-            {
-                str.remove_prefix(1);
-            }
-            while (str.ends_with(" ") || str.ends_with("\t"))
-            {
-                str.remove_suffix(1);
-            }
-            return str;
-        }
-
-        static constexpr auto kStringToRegMap = []() {
+        constexpr auto kStringToRegMap = []() {
             auto map = std::to_array<std::pair<std::string_view, ZydisRegister>>({
-                // General purpose.
                 { "rax", ZYDIS_REGISTER_RAX },
                 { "rbx", ZYDIS_REGISTER_RBX },
                 { "rcx", ZYDIS_REGISTER_RCX },
@@ -122,7 +80,6 @@ namespace zyemu::tests
                 { "r13", ZYDIS_REGISTER_R13 },
                 { "r14", ZYDIS_REGISTER_R14 },
                 { "r15", ZYDIS_REGISTER_R15 },
-                // Simd.
                 { "xmm0", ZYDIS_REGISTER_XMM0 },
                 { "xmm1", ZYDIS_REGISTER_XMM1 },
                 { "xmm2", ZYDIS_REGISTER_XMM2 },
@@ -139,7 +96,22 @@ namespace zyemu::tests
                 { "xmm13", ZYDIS_REGISTER_XMM13 },
                 { "xmm14", ZYDIS_REGISTER_XMM14 },
                 { "xmm15", ZYDIS_REGISTER_XMM15 },
-                // MM
+                { "ymm0", ZYDIS_REGISTER_YMM0 },
+                { "ymm1", ZYDIS_REGISTER_YMM1 },
+                { "ymm2", ZYDIS_REGISTER_YMM2 },
+                { "ymm3", ZYDIS_REGISTER_YMM3 },
+                { "ymm4", ZYDIS_REGISTER_YMM4 },
+                { "ymm5", ZYDIS_REGISTER_YMM5 },
+                { "ymm6", ZYDIS_REGISTER_YMM6 },
+                { "ymm7", ZYDIS_REGISTER_YMM7 },
+                { "ymm8", ZYDIS_REGISTER_YMM8 },
+                { "ymm9", ZYDIS_REGISTER_YMM9 },
+                { "ymm10", ZYDIS_REGISTER_YMM10 },
+                { "ymm11", ZYDIS_REGISTER_YMM11 },
+                { "ymm12", ZYDIS_REGISTER_YMM12 },
+                { "ymm13", ZYDIS_REGISTER_YMM13 },
+                { "ymm14", ZYDIS_REGISTER_YMM14 },
+                { "ymm15", ZYDIS_REGISTER_YMM15 },
                 { "mm0", ZYDIS_REGISTER_MM0 },
                 { "mm1", ZYDIS_REGISTER_MM1 },
                 { "mm2", ZYDIS_REGISTER_MM2 },
@@ -148,7 +120,16 @@ namespace zyemu::tests
                 { "mm5", ZYDIS_REGISTER_MM5 },
                 { "mm6", ZYDIS_REGISTER_MM6 },
                 { "mm7", ZYDIS_REGISTER_MM7 },
-                // Special.
+                { "st0", ZYDIS_REGISTER_ST0 },
+                { "st1", ZYDIS_REGISTER_ST1 },
+                { "st2", ZYDIS_REGISTER_ST2 },
+                { "st3", ZYDIS_REGISTER_ST3 },
+                { "st4", ZYDIS_REGISTER_ST4 },
+                { "st5", ZYDIS_REGISTER_ST5 },
+                { "st6", ZYDIS_REGISTER_ST6 },
+                { "st7", ZYDIS_REGISTER_ST7 },
+                { "x87control", ZYDIS_REGISTER_X87CONTROL },
+                { "x87status", ZYDIS_REGISTER_X87STATUS },
                 { "flags", ZYDIS_REGISTER_EFLAGS },
             });
 
@@ -157,7 +138,7 @@ namespace zyemu::tests
             return map;
         }();
 
-        inline ZydisRegister parseReg(std::string_view regName)
+        ZydisRegister parseReg(std::string_view regName)
         {
             auto it = std::lower_bound(
                 kStringToRegMap.begin(), kStringToRegMap.end(), regName,
@@ -169,286 +150,656 @@ namespace zyemu::tests
             return ZYDIS_REGISTER_NONE;
         }
 
-#ifdef _DEBUG
-        std::string getDebugValue(const RawData& data)
+        sfl::small_vector<std::string_view, 8> split(std::string_view haystack, char delim)
         {
-            std::string debugStr;
-            if (data.size() == 8)
+            sfl::small_vector<std::string_view, 8> tokens{};
+            if (haystack.empty())
+                return tokens;
+
+            std::size_t pos{};
+            while ((pos = haystack.find(delim)) != std::string_view::npos)
             {
-                std::uint64_t value{};
-                std::memcpy(&value, data.data(), sizeof(value));
-                debugStr = std::format("{:X}", value);
+                tokens.push_back(haystack.substr(0, pos));
+                haystack.remove_prefix(pos + 1);
             }
-            else if (data.size() == 4)
-            {
-                std::uint32_t value{};
-                std::memcpy(&value, data.data(), sizeof(value));
-                debugStr = std::format("{:X}", value);
-            }
-            else
-            {
-                debugStr = "Invalid size";
-            }
-            return debugStr;
-        }
-#endif
-
-        inline std::optional<sfl::small_vector<RegData, 4>> parseRegData(std::string_view pairsStr)
-        {
-            sfl::small_vector<RegData, 4> entries;
-
-            const auto pairs = detail::split(pairsStr, kDataSeparator);
-            for (auto& pair : pairs)
-            {
-                const auto regPair = detail::split(pair, ":");
-                if (regPair.size() != 2)
-                {
-                    return std::nullopt;
-                }
-
-                const auto reg = detail::parseReg(regPair[0]);
-                if (reg == ZYDIS_REGISTER_NONE)
-                {
-                    // Invalid line.
-                    return std::nullopt;
-                }
-
-                auto data = detail::decodeHexData(regPair[1]);
-                if (data.has_value() == false)
-                {
-                    // Invalid line.
-                    return std::nullopt;
-                }
-
-                RegData regData{};
-                regData.reg = reg;
-                regData.data = std::move(data.value());
-#ifdef _DEBUG
-                regData.debugData = detail::getDebugValue(regData.data);
-#endif
-
-                entries.push_back(std::move(regData));
-            }
-
-            return entries;
+            tokens.push_back(haystack);
+            return tokens;
         }
 
-        inline std::optional<ExceptionType> parseExceptionType(std::string_view str)
+        template<typename T> std::optional<T> parseNumber(std::string_view str, int base)
         {
-            if (str == "INT_DIVIDE_ERROR")
-                return ExceptionType::kIntDivideError;
-            else if (str == "INT_OVERFLOW")
-                return ExceptionType::kIntOverflow;
-
-            return std::nullopt;
-        }
-
-    } // namespace detail
-
-    std::optional<InstrEntry> parseSingleInstrEntry(
-        const std::string& filePath, std::streampos startOffset, std::uint64_t expectedRip)
-    {
-        std::ifstream& fs = _fileStreams[filePath];
-        if (!fs.is_open())
-        {
-            std::cerr << "File is not open: " << filePath << std::endl;
-            return std::nullopt;
-        }
-
-        fs.seekg(startOffset);
-        if (fs.fail())
-        {
-            return std::nullopt;
-        }
-
-        std::string line;
-        line.reserve(512);
-
-        if (!std::getline(fs, line))
-        {
-            return std::nullopt;
-        }
-
-        if (line.empty() || !line.starts_with(detail::kInstrPrefix))
-        {
-            return std::nullopt; // Mismatch
-        }
-
-        const auto lineView = std::string_view(line);
-        const auto instrSegments = detail::split(lineView.substr(6), detail::kGroupSeparator);
-        if (instrSegments.size() != 4)
-        {
-            return std::nullopt;
-        }
-
-        const auto rip = detail::decodeHexValue(instrSegments[0]);
-        if (!rip || rip.value() != expectedRip)
-        {
-            return std::nullopt; // Mismatch on RIP (safety check)
-        }
-
-        const auto instrBytes = detail::decodeHexData(instrSegments[1]);
-        if (!instrBytes)
-        {
-            return std::nullopt;
-        }
-
-        const auto instrText = std::string(instrSegments[2]);
-
-        const auto testEntryCount = detail::decodeNumber(instrSegments[3]);
-        if (!testEntryCount)
-        {
-            return std::nullopt;
-        }
-
-        InstrEntry entry{};
-        entry.rip = rip.value();
-        entry.instrText = instrText;
-        entry.instrBytes.length = static_cast<uint8_t>(instrBytes.value().size());
-        std::memcpy(entry.instrBytes.bytes, instrBytes.value().data(), entry.instrBytes.length);
-
-        for (std::uint32_t i = 0; i < testEntryCount.value(); ++i)
-        {
-            if (!std::getline(fs, line))
-            {
+            T value{};
+            auto [ptr, ec] = std::from_chars(str.data(), str.data() + str.size(), value, base);
+            if (ec != std::errc{} || ptr != str.data() + str.size() || str.empty())
                 return std::nullopt;
+            return value;
+        }
+
+        std::optional<RawData> decodeHexData(std::string_view str)
+        {
+            if (!str.starts_with('#'))
+                return std::nullopt;
+
+            str.remove_prefix(1);
+
+            if (str.size() % 2 != 0)
+                return std::nullopt;
+
+            RawData data(str.size() / 2);
+            for (std::size_t i = 0; i < data.size(); ++i)
+            {
+                const auto byte = parseNumber<std::uint32_t>(str.substr(i * 2, 2), 16);
+                if (!byte)
+                    return std::nullopt;
+                data[i] = static_cast<std::byte>(*byte);
             }
 
-            InstrTestData testData{};
+            return data;
+        }
 
-            const auto testDataSegments = detail::split(line, detail::kSegmentSeparator);
-            for (auto seg : testDataSegments)
+        std::string toHex(std::span<const std::byte> data)
+        {
+            std::string res;
+            res.reserve(data.size() * 2);
+            for (auto b : data)
             {
-                seg = detail::trim(seg);
+                std::format_to(std::back_inserter(res), "{:02X}", static_cast<std::uint32_t>(b));
+            }
+            return res;
+        }
 
-                if (seg.starts_with(detail::kInPrefix))
+        struct LineReader
+        {
+            std::string_view data;
+            std::size_t lineNumber{};
+
+            std::optional<std::string_view> next()
+            {
+                if (data.empty())
+                    return std::nullopt;
+
+                const auto pos = data.find('\n');
+                auto line = data.substr(0, pos);
+                data.remove_prefix(pos == std::string_view::npos ? data.size() : pos + 1);
+                if (line.ends_with('\r'))
+                    line.remove_suffix(1);
+
+                ++lineNumber;
+                return line;
+            }
+        };
+
+        bool parseIndexList(std::string_view str, std::size_t poolSize, IndexList& out)
+        {
+            out.clear();
+            for (auto token : split(str, ','))
+            {
+                const auto idx = parseNumber<std::uint32_t>(token, 10);
+                if (!idx || *idx >= poolSize)
+                    return false;
+                out.push_back(*idx);
+            }
+            return true;
+        }
+
+        bool parseLocations(std::string_view str, const std::vector<RawData>& pool, LocationList& out)
+        {
+            out.clear();
+            for (auto token : split(str, ','))
+            {
+                Location loc{};
+                if (token.starts_with('[') && token.ends_with(']'))
                 {
-                    auto entries = detail::parseRegData(seg.substr(detail::kInPrefix.size()));
-                    if (!entries)
-                    {
-                        return std::nullopt;
-                    }
-                    testData.inputs = std::move(entries.value());
-                }
-                else if (seg.starts_with(detail::kOutPrefix))
-                {
-                    auto entries = detail::parseRegData(seg.substr(detail::kOutPrefix.size()));
-                    if (!entries)
-                    {
-                        return std::nullopt;
-                    }
-                    testData.outputs = std::move(entries.value());
-                }
-                else if (seg.starts_with(detail::kExceptionPrefix))
-                {
-                    auto exceptionType = detail::parseExceptionType(seg.substr(detail::kExceptionPrefix.size()));
-                    if (!exceptionType)
-                    {
-                        return std::nullopt;
-                    }
-                    testData.exceptionType = exceptionType.value();
+                    const auto idx = parseNumber<std::uint32_t>(token.substr(1, token.size() - 2), 10);
+                    if (!idx || *idx >= pool.size() || pool[*idx].size() != sizeof(std::uint64_t))
+                        return false;
+                    std::memcpy(&loc.address, pool[*idx].data(), sizeof(loc.address));
                 }
                 else
                 {
-                    return std::nullopt;
+                    loc.reg = parseReg(token);
+                    if (loc.reg == ZYDIS_REGISTER_NONE)
+                        return false;
+                }
+                out.push_back(loc);
+            }
+            return true;
+        }
+
+        std::string locationName(const Location& loc)
+        {
+            if (loc.reg == ZYDIS_REGISTER_NONE)
+                return std::format("[0x{:X}]", loc.address);
+            return ZydisRegisterGetString(loc.reg);
+        }
+
+        std::byte* memoryAt(Worker& worker, std::uint64_t address, std::size_t size)
+        {
+            if (address < kMemoryBase || address + size > kMemoryBase + kMemorySize)
+                return nullptr;
+            return worker.memory.data() + (address - kMemoryBase);
+        }
+
+        zyemu::StatusCode readHandler(
+            zyemu::ThreadId tid, std::uint64_t readAddress, void* dst, std::size_t size, void* userData)
+        {
+            auto* memory = static_cast<std::byte*>(userData);
+            if (readAddress < kMemoryBase || readAddress + size > kMemoryBase + kMemorySize)
+                return zyemu::StatusCode::invalidMemory;
+
+            std::memcpy(dst, memory + (readAddress - kMemoryBase), size);
+            return zyemu::StatusCode::success;
+        }
+
+        zyemu::StatusCode writeHandler(
+            zyemu::ThreadId tid, std::uint64_t writeAddress, const void* src, std::size_t size, void* userData)
+        {
+            auto* memory = static_cast<std::byte*>(userData);
+            if (writeAddress < kMemoryBase || writeAddress + size > kMemoryBase + kMemorySize)
+                return zyemu::StatusCode::invalidMemory;
+
+            std::memcpy(memory + (writeAddress - kMemoryBase), src, size);
+            return zyemu::StatusCode::success;
+        }
+
+        std::optional<zyemu::StatusCode> parseException(std::string_view str)
+        {
+            if (str == "INT_DIVIDE_ERROR")
+                return zyemu::StatusCode::exceptionIntDivideError;
+            else if (str == "INT_OVERFLOW")
+                return zyemu::StatusCode::exceptionIntOverflow;
+
+            return std::nullopt;
+        }
+
+        struct Encoding
+        {
+            std::uint64_t rip{};
+            RawData bytes;
+            std::string_view asmText;
+            LocationList inputs;
+            LocationList outputs;
+            std::uint32_t undefinedFlags{};
+            std::uint32_t writtenFlags{};
+            bool usesX87{};
+            bool isCpuid{};
+        };
+
+        bool isX87Location(const Location& loc)
+        {
+            return loc.reg == ZYDIS_REGISTER_X87CONTROL || loc.reg == ZYDIS_REGISTER_X87STATUS
+                || ZydisRegisterGetClass(loc.reg) == ZYDIS_REGCLASS_X87;
+        }
+
+        std::optional<std::string> applyX87HarnessState(zyemu::Context& ctx, zyemu::ThreadId tid)
+        {
+            if (auto status = ctx.setRegValue(tid, ZYDIS_REGISTER_X87TAG, std::uint16_t{ 0 });
+                status != zyemu::StatusCode::success)
+                return std::format("set x87tag failed, status {}", static_cast<std::uint32_t>(status));
+
+            std::uint16_t x87Status{};
+            if (auto status = ctx.getRegValue(tid, ZYDIS_REGISTER_X87STATUS, x87Status); status != zyemu::StatusCode::success)
+                return std::format("get x87status failed, status {}", static_cast<std::uint32_t>(status));
+
+            x87Status &= ~std::uint16_t{ 0x3800 };
+
+            if (auto status = ctx.setRegValue(tid, ZYDIS_REGISTER_X87STATUS, x87Status); status != zyemu::StatusCode::success)
+                return std::format("set x87status failed, status {}", static_cast<std::uint32_t>(status));
+
+            return std::nullopt;
+        }
+
+        std::optional<std::string> runRow(
+            Worker& worker, zyemu::ThreadId tid, const Encoding& enc, const std::vector<RawData>& pool,
+            const IndexList& inIdx, const IndexList& outIdx, std::optional<zyemu::StatusCode> expectedException)
+        {
+            auto& ctx = worker.ctx;
+
+            if (auto status = ctx.setRegValue(tid, x86::rip, enc.rip); status != zyemu::StatusCode::success)
+                return std::format("set rip failed, status {}", static_cast<std::uint32_t>(status));
+
+            std::memset(worker.memory.data() + kScratchBegin, kMemoryFill, kScratchEnd - kScratchBegin);
+
+            if (!expectedException)
+            {
+                for (std::size_t i = 0; i < enc.outputs.size(); ++i)
+                {
+                    const auto& loc = enc.outputs[i];
+                    const auto size = pool[outIdx[i]].size();
+                    if (loc.reg == ZYDIS_REGISTER_NONE)
+                    {
+                        auto* mem = memoryAt(worker, loc.address, size);
+                        if (!mem)
+                            return std::format("{} out of test memory", locationName(loc));
+                        std::memset(mem, kMemoryFill, size);
+                    }
+                    else
+                    {
+                        RawData zeroData(size, std::byte{});
+                        if (auto status = ctx.setRegData(tid, loc.reg, zeroData); status != zyemu::StatusCode::success)
+                            return std::format("clear {} failed, status {}", locationName(loc), static_cast<std::uint32_t>(status));
+                    }
                 }
             }
 
-            entry.testEntries.push_back(std::move(testData));
+            for (std::size_t i = 0; i < enc.inputs.size(); ++i)
+            {
+                const auto& loc = enc.inputs[i];
+                const auto& value = pool[inIdx[i]];
+                if (loc.reg == ZYDIS_REGISTER_NONE)
+                {
+                    auto* mem = memoryAt(worker, loc.address, value.size());
+                    if (!mem)
+                        return std::format("{} out of test memory", locationName(loc));
+                    std::memcpy(mem, value.data(), value.size());
+                }
+                else
+                {
+                    if (auto status = ctx.setRegData(tid, loc.reg, value); status != zyemu::StatusCode::success)
+                        return std::format("set {} failed, status {}", locationName(loc), static_cast<std::uint32_t>(status));
+                }
+            }
+
+            if (enc.usesX87)
+            {
+                if (auto err = applyX87HarnessState(ctx, tid))
+                    return err;
+            }
+
+            std::uint32_t inputFlags{};
+            if (auto status = ctx.getRegValue(tid, ZYDIS_REGISTER_EFLAGS, inputFlags); status != zyemu::StatusCode::success)
+                return std::format("get flags failed, status {}", static_cast<std::uint32_t>(status));
+
+            inputFlags &= kHarnessFlagsMask;
+            if (auto status = ctx.setRegValue(tid, ZYDIS_REGISTER_EFLAGS, inputFlags); status != zyemu::StatusCode::success)
+                return std::format("set flags failed, status {}", static_cast<std::uint32_t>(status));
+
+            std::uint64_t inputRax{};
+            if (auto status = ctx.getRegValue(tid, x86::rax, inputRax); status != zyemu::StatusCode::success)
+                return std::format("get rax failed, status {}", static_cast<std::uint32_t>(status));
+
+            const auto status = ctx.step(tid);
+
+            if (expectedException)
+            {
+                if (status != *expectedException)
+                    return std::format(
+                        "expected status {}, got {}", static_cast<std::uint32_t>(*expectedException),
+                        static_cast<std::uint32_t>(status));
+                return std::nullopt;
+            }
+
+            if (status != zyemu::StatusCode::success)
+                return std::format("step failed, status {}", static_cast<std::uint32_t>(status));
+
+            std::uint64_t rip{};
+            if (auto res = ctx.getRegValue(tid, x86::rip, rip); res != zyemu::StatusCode::success)
+                return std::format("get rip failed, status {}", static_cast<std::uint32_t>(res));
+
+            if (rip != enc.rip + enc.bytes.size())
+                return std::format("rip expected 0x{:X}, got 0x{:X}", enc.rip + enc.bytes.size(), rip);
+
+            for (std::size_t i = 0; i < enc.outputs.size(); ++i)
+            {
+                const auto& loc = enc.outputs[i];
+                const auto& expected = pool[outIdx[i]];
+
+                if (loc.reg == ZYDIS_REGISTER_EFLAGS)
+                {
+                    std::uint32_t expectedFlags{};
+                    std::memcpy(&expectedFlags, expected.data(), std::min(expected.size(), sizeof(expectedFlags)));
+
+                    std::uint32_t actualFlags{};
+                    if (auto res = ctx.getRegValue(tid, ZYDIS_REGISTER_EFLAGS, actualFlags); res != zyemu::StatusCode::success)
+                        return std::format("get flags failed, status {}", static_cast<std::uint32_t>(res));
+
+                    expectedFlags = (expectedFlags & enc.writtenFlags) | (inputFlags & ~enc.writtenFlags);
+
+                    actualFlags &= ~(ZYDIS_CPUFLAG_IF | (1u << 1));
+                    expectedFlags &= ~(ZYDIS_CPUFLAG_IF | (1u << 1));
+
+                    actualFlags &= ~enc.undefinedFlags;
+                    expectedFlags &= ~enc.undefinedFlags;
+
+                    if (actualFlags != expectedFlags)
+                        return std::format("flags expected 0x{:08X}, got 0x{:08X}", expectedFlags, actualFlags);
+                }
+                else if (loc.reg == ZYDIS_REGISTER_NONE)
+                {
+                    const auto* mem = memoryAt(worker, loc.address, expected.size());
+                    if (!mem)
+                        return std::format("{} out of test memory", locationName(loc));
+
+                    if (std::memcmp(mem, expected.data(), expected.size()) != 0)
+                        return std::format(
+                            "{} expected {}, got {}", locationName(loc), toHex(expected),
+                            toHex(std::span<const std::byte>(mem, expected.size())));
+                }
+                else
+                {
+                    RawData actual(expected.size());
+                    if (auto res = ctx.getRegData(tid, loc.reg, actual); res != zyemu::StatusCode::success)
+                        return std::format("get {} failed, status {}", locationName(loc), static_cast<std::uint32_t>(res));
+
+                    if (enc.isCpuid)
+                    {
+                        const auto leaf = static_cast<std::uint32_t>(inputRax);
+                        std::size_t maskBegin = 0;
+                        std::size_t maskEnd = 0;
+                        if (leaf == 1 && loc.reg == ZYDIS_REGISTER_RBX)
+                        {
+                            maskBegin = kCpuidApicIdByte;
+                            maskEnd = kCpuidApicIdByte + 1;
+                        }
+                        else if ((leaf == 0xB || leaf == 0x1F) && loc.reg == ZYDIS_REGISTER_RDX)
+                        {
+                            maskBegin = 0;
+                            maskEnd = 4;
+                        }
+
+                        if (maskEnd != 0 && actual.size() >= maskEnd)
+                        {
+                            auto expectedMasked = expected;
+                            for (auto i = maskBegin; i < maskEnd; ++i)
+                            {
+                                expectedMasked[i] = std::byte{};
+                                actual[i] = std::byte{};
+                            }
+                            if (actual != expectedMasked)
+                                return std::format("{} expected {}, got {}", locationName(loc), toHex(expected), toHex(actual));
+                            continue;
+                        }
+                    }
+
+                    if (actual != expected)
+                        return std::format("{} expected {}, got {}", locationName(loc), toHex(expected), toHex(actual));
+                }
+            }
+
+            return std::nullopt;
         }
 
-        // Reset state.
-        fs.clear();
+        FileResult runFile(Worker& worker, const std::filesystem::path& path)
+        {
+            FileResult result{};
+            result.name = path.stem().string();
 
-        return entry;
+            std::string content;
+            {
+                std::ifstream fs(path, std::ios::binary);
+                if (!fs)
+                {
+                    result.error = "failed to open file";
+                    return result;
+                }
+                std::error_code ec;
+                content.resize(static_cast<std::size_t>(std::filesystem::file_size(path, ec)));
+                fs.read(content.data(), static_cast<std::streamsize>(content.size()));
+                if (ec || !fs)
+                {
+                    result.error = "failed to read file";
+                    return result;
+                }
+            }
+
+            LineReader reader{ content };
+
+            const auto parseError = [&](std::string_view what) {
+                result.error = std::format("line {}: {}", reader.lineNumber, what);
+                return result;
+            };
+
+            if (reader.next() != std::optional<std::string_view>("cpu:") || !reader.next())
+                return parseError("invalid cpu header");
+
+            const auto dataLine = reader.next();
+            if (!dataLine || !dataLine->starts_with("data:"))
+                return parseError("invalid data header");
+
+            const auto poolSize = parseNumber<std::uint32_t>(dataLine->substr(5), 10);
+            if (!poolSize)
+                return parseError("invalid data count");
+
+            std::vector<RawData> pool;
+            pool.reserve(*poolSize);
+            for (std::uint32_t i = 0; i < *poolSize; ++i)
+            {
+                const auto line = reader.next();
+                if (!line)
+                    return parseError("unexpected end of data");
+
+                auto value = decodeHexData(*line);
+                if (!value)
+                    return parseError("invalid data value");
+
+                pool.push_back(std::move(*value));
+            }
+
+            worker.ctx.clearCodeCache();
+
+            Encoding enc{};
+            IndexList inIdx;
+            IndexList outIdx;
+
+            while (auto line = reader.next())
+            {
+                if (line->empty())
+                    continue;
+
+                if (!line->starts_with("instr:"))
+                    return parseError("expected instr line");
+
+                const auto segments = split(line->substr(6), ';');
+                if (segments.size() != 6 || !segments[0].starts_with("0x") || !segments[4].starts_with("in=")
+                    || !segments[5].starts_with("out="))
+                    return parseError("invalid instr line");
+
+                const auto rip = parseNumber<std::uint64_t>(segments[0].substr(2), 16);
+                auto bytes = decodeHexData(segments[1]);
+                const auto rowCount = parseNumber<std::uint32_t>(segments[3], 10);
+                if (!rip || !bytes || bytes->empty() || bytes->size() > 15 || !rowCount)
+                    return parseError("invalid instr line");
+
+                enc.rip = *rip;
+                enc.bytes = std::move(*bytes);
+                enc.asmText = segments[2];
+
+                if (!parseLocations(segments[4].substr(3), pool, enc.inputs)
+                    || !parseLocations(segments[5].substr(4), pool, enc.outputs))
+                    return parseError("invalid in/out keys");
+
+                auto* instrMem = memoryAt(worker, enc.rip, enc.bytes.size());
+                if (!instrMem)
+                    return parseError("instruction address out of test memory");
+                std::memcpy(instrMem, enc.bytes.data(), enc.bytes.size());
+
+                enc.usesX87 = std::ranges::any_of(enc.inputs, isX87Location) || std::ranges::any_of(enc.outputs, isX87Location);
+
+                enc.undefinedFlags = 0;
+                enc.writtenFlags = 0;
+                enc.isCpuid = false;
+                ZydisDecodedInstruction instruction{};
+                if (ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(
+                        &worker.decoder, nullptr, enc.bytes.data(), enc.bytes.size(), &instruction))
+                    && instruction.cpu_flags != nullptr)
+                {
+                    enc.undefinedFlags = instruction.cpu_flags->undefined;
+                    enc.writtenFlags = instruction.cpu_flags->modified | instruction.cpu_flags->set_0
+                        | instruction.cpu_flags->set_1;
+                    enc.isCpuid = instruction.mnemonic == ZYDIS_MNEMONIC_CPUID;
+                }
+
+                const auto tid = worker.ctx.createThread();
+
+                std::optional<std::string> failure;
+                for (std::uint32_t row = 0; row < *rowCount; ++row)
+                {
+                    const auto rowLine = reader.next();
+                    if (!rowLine)
+                        return parseError("unexpected end of rows");
+
+                    const auto parts = split(*rowLine, '|');
+                    if (parts.size() != 2 && !(parts.size() == 1 && rowLine->ends_with('|')))
+                        return parseError("invalid row");
+
+                    const auto outPart = parts.size() == 2 ? parts[1] : std::string_view{};
+
+                    if (!parseIndexList(parts[0], pool.size(), inIdx) || inIdx.size() != enc.inputs.size())
+                        return parseError("invalid row inputs");
+
+                    std::optional<zyemu::StatusCode> expectedException;
+                    if (outPart.starts_with('!'))
+                    {
+                        expectedException = parseException(outPart.substr(1));
+                        if (!expectedException)
+                            return parseError("unknown exception");
+                        outIdx.clear();
+                    }
+                    else if (!parseIndexList(outPart, pool.size(), outIdx) || outIdx.size() != enc.outputs.size())
+                    {
+                        return parseError("invalid row outputs");
+                    }
+
+                    if (failure)
+                        continue;
+
+                    if (auto err = runRow(worker, tid, enc, pool, inIdx, outIdx, expectedException))
+                    {
+                        failure = std::format("{} [{}] row {}: {}", enc.asmText, toHex(enc.bytes), row, *err);
+                    }
+                }
+
+                worker.ctx.destroyThread(tid);
+
+                ++result.total;
+                if (failure)
+                {
+                    if (result.failures.size() < kMaxReportedFailures)
+                        result.failures.push_back(std::move(*failure));
+                }
+                else
+                {
+                    ++result.passed;
+                }
+            }
+
+            return result;
+        }
+
     }
 
-    TestParameters collectAllTestParams(const std::vector<std::string>& filePaths)
+    std::vector<std::string> listTestData()
     {
-        TestParameters params;
+        std::vector<std::string> names;
 
-        std::ios::sync_with_stdio(false);
-
-        // Open all files and collect test parameters
-        for (const auto& filePath : filePaths)
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(kTestDataDirectory, ec))
         {
-            if (_fileStreams.contains(filePath) == false)
-            {
-                std::ifstream inFile;
-                inFile.open(filePath);
+            if (!entry.is_regular_file() || entry.path().extension() != ".txt")
+                continue;
 
-                if (!inFile.is_open())
-                {
-                    std::cerr << "Failed to open file: " << filePath << std::endl;
-                }
-
-                inFile.tie(nullptr); // Disable synchronization with std::cin/std::cout
-
-                _fileStreams.emplace(filePath, std::move(inFile));
-            }
+            names.push_back(entry.path().stem().string());
         }
 
-        for (auto& [filePath, fs] : _fileStreams)
-        {
-            if (!fs.is_open())
-            {
-                continue;
-            }
+        std::ranges::sort(names);
+        return names;
+    }
 
-            std::string line;
-            line.reserve(512);
+    int runTestData(const std::vector<std::string>& filters)
+    {
+        std::vector<std::filesystem::path> files;
+
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(kTestDataDirectory, ec))
+        {
+            if (!entry.is_regular_file() || entry.path().extension() != ".txt")
+                continue;
+
+            if (!filters.empty() && std::ranges::find(filters, entry.path().stem().string()) == filters.end())
+                continue;
+
+            files.push_back(entry.path());
+        }
+
+        if (ec)
+        {
+            std::println(stderr, "Failed to open test data directory: {}", kTestDataDirectory);
+            return 1;
+        }
+
+        if (files.empty())
+        {
+            std::println(stderr, "No test data files found in: {}", kTestDataDirectory);
+            return 1;
+        }
+
+        std::ranges::sort(files, [](const auto& a, const auto& b) {
+            std::error_code ec;
+            return std::filesystem::file_size(a, ec) > std::filesystem::file_size(b, ec);
+        });
+
+        std::atomic<std::size_t> nextFile{};
+        std::mutex printMutex;
+        std::size_t totalEncodings{};
+        std::size_t totalPassed{};
+        std::size_t failedFiles{};
+
+        const auto workerFunc = [&]() {
+            Worker worker{};
+            std::memset(worker.memory.data(), kMemoryFill, worker.memory.size());
+            worker.ctx.setMode(ZYDIS_MACHINE_MODE_LONG_64);
+            worker.ctx.setMemReadHandler(readHandler, worker.memory.data());
+            worker.ctx.setMemWriteHandler(writeHandler, worker.memory.data());
+            ZydisDecoderInit(&worker.decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
 
             while (true)
             {
-                std::streampos pos = fs.tellg();
-                if (pos == std::streampos(-1) || !std::getline(fs, line))
-                {
+                const auto idx = nextFile.fetch_add(1);
+                if (idx >= files.size())
                     break;
-                }
 
-                if (line.empty() || !line.starts_with(detail::kInstrPrefix))
+                const auto result = runFile(worker, files[idx]);
+
+                std::lock_guard lock(printMutex);
+
+                totalEncodings += result.total;
+                totalPassed += result.passed;
+
+                if (!result.error.empty())
                 {
+                    ++failedFiles;
+                    std::println("{}: ERROR {}", result.name, result.error);
                     continue;
                 }
 
-                const auto lineView = std::string_view(line);
-                const auto instrSegments = detail::split(lineView.substr(6), detail::kGroupSeparator); // Skip "instr:"
-                if (instrSegments.size() != 4)
+                if (result.passed != result.total)
+                    ++failedFiles;
+
+                std::println("{}: {}/{} passed", result.name, result.passed, result.total);
+                for (const auto& failure : result.failures)
                 {
-                    continue;
-                }
-
-                const auto ripOpt = detail::decodeHexValue(instrSegments[0]);
-                if (!ripOpt)
-                {
-                    continue;
-                }
-
-                // Skip decoding instrBytes (heavy, not needed for metadata)
-
-                const auto instrText = std::string(instrSegments[2]);
-
-                const auto testEntryCountOpt = detail::decodeNumber(instrSegments[3]);
-                if (!testEntryCountOpt)
-                {
-                    continue;
-                }
-
-                // Add param (lightweight)
-                params.push_back({ filePath, instrText, ripOpt.value(), pos });
-
-                // Skip the test lines without parsing
-                const auto newLine = fs.widen('\n');
-                for (std::uint32_t i = 0; i < testEntryCountOpt.value(); ++i)
-                {
-                    fs.ignore(std::numeric_limits<std::streamsize>::max(), newLine);
+                    std::println("  FAIL {}", failure);
                 }
             }
+        };
 
-            // Reset file stream.
-            fs.clear();
+        const auto threadCount = std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, files.size());
+
+        std::vector<std::thread> threads;
+        threads.reserve(threadCount);
+        for (std::size_t i = 0; i < threadCount; ++i)
+        {
+            threads.emplace_back(workerFunc);
         }
-        return params;
+        for (auto& th : threads)
+        {
+            th.join();
+        }
+
+        std::println(
+            "Test data: {}/{} encodings passed, {}/{} files failed", totalPassed, totalEncodings, failedFiles, files.size());
+
+        return failedFiles == 0 ? 0 : 1;
     }
 
-} // namespace zyemu::tests
+}

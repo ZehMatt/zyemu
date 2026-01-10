@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Zydis/Mnemonic.h>
 #include <Zydis/SharedTypes.h>
 #include <cstddef>
 #include <cstdint>
@@ -14,13 +15,13 @@ namespace zyemu
         struct CPUState;
     }
 
-    class CPU
+    class Context
     {
         detail::CPUState* state{};
 
     public:
-        CPU();
-        ~CPU();
+        Context();
+        ~Context();
 
         StatusCode setMode(ZydisMachineMode mode);
 
@@ -69,6 +70,8 @@ namespace zyemu
         {
             return readMem(address, { reinterpret_cast<std::byte*>(&value), sizeof(T) });
         }
+
+        void setInstructionHook(ZydisMnemonic mnemonic, InstructionHook callback, void* userData);
     };
 
 } // namespace zyemu

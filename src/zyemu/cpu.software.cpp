@@ -4,6 +4,9 @@
 #include "thread.hpp"
 #include "registers.hpp"
 
+#include <cstring>
+#include <immintrin.h>
+
 #ifdef _MSC_VER
 #include <__msvc_int128.hpp>
 
@@ -154,6 +157,162 @@ namespace zyemu::software
 
         writeReg<std::uint64_t>(ctx, x86::rax, static_cast<uint64_t>(q));
         writeReg<std::uint64_t>(ctx, x86::rdx, static_cast<uint64_t>(r));
+
+        return StatusCode::success;
+    }
+
+    std::uint32_t getMxcsrMask()
+    {
+        static const std::uint32_t mask = []() {
+            alignas(16) std::byte area[512]{};
+            _fxsave64(area);
+
+            std::uint32_t value{};
+            std::memcpy(&value, area + 28, sizeof(value));
+            return value != 0 ? value : 0xFFBFu;
+        }();
+        return mask;
+    }
+
+    template<typename T> static void storeField(std::byte* buffer, std::size_t offset, T value)
+    {
+        std::memcpy(buffer + offset, &value, sizeof(value));
+    }
+
+    template<typename T> static T loadField(const std::byte* buffer, std::size_t offset)
+    {
+        T value{};
+        std::memcpy(&value, buffer + offset, sizeof(value));
+        return value;
+    }
+
+    static std::uint32_t getX87Top(std::uint16_t status)
+    {
+        return (status >> 11) & 7;
+    }
+
+    static std::uint16_t classifyX87Reg(const X87State::Reg& reg)
+    {
+        const auto mantissa = loadField<std::uint64_t>(reg.data(), 0);
+        const auto exponent = static_cast<std::uint16_t>(loadField<std::uint16_t>(reg.data(), 8) & 0x7FFF);
+
+        if (exponent == 0x7FFF)
+        {
+            return 2;
+        }
+        if (exponent == 0)
+        {
+            return mantissa == 0 ? 1 : 2;
+        }
+        return (mantissa >> 63) != 0 ? 0 : 2;
+    }
+
+    StatusCode ZYEMU_FASTCALL fxsave(detail::ThreadContext& ctx, std::byte* buffer, std::uint64_t is64)
+    {
+        const auto& x87 = ctx.x87;
+
+        std::memset(buffer, 0, kFxsaveWrittenSize);
+
+        std::uint8_t abridgedTag{};
+        for (std::uint32_t i = 0; i < 8; ++i)
+        {
+            if (((x87.tag >> (i * 2)) & 3) != 3)
+            {
+                abridgedTag |= static_cast<std::uint8_t>(1u << i);
+            }
+        }
+
+        storeField<std::uint16_t>(buffer, 0, x87.control);
+        storeField<std::uint16_t>(buffer, 2, x87.status);
+        storeField<std::uint8_t>(buffer, 4, abridgedTag);
+        storeField<std::uint16_t>(buffer, 6, static_cast<std::uint16_t>(x87.opcode & 0x7FF));
+
+        if (is64 != 0)
+        {
+            storeField<std::uint64_t>(buffer, 8, ctx.x87InstrPointer64);
+            storeField<std::uint64_t>(buffer, 16, ctx.x87DataPointer64);
+        }
+        else
+        {
+            storeField<std::uint32_t>(buffer, 8, x87.instrPointer);
+            storeField<std::uint16_t>(buffer, 12, x87.instrSelector);
+            storeField<std::uint32_t>(buffer, 16, x87.dataPointer);
+            storeField<std::uint16_t>(buffer, 20, x87.dataSelector);
+        }
+
+        storeField<std::uint32_t>(buffer, 24, ctx.mxcsr);
+        storeField<std::uint32_t>(buffer, 28, getMxcsrMask());
+
+        for (std::size_t i = 0; i < 8; ++i)
+        {
+            std::memcpy(buffer + 32 + i * 16, x87.regs[i].data(), x87.regs[i].size());
+        }
+
+        for (std::size_t i = 0; i < 16; ++i)
+        {
+            std::memcpy(buffer + 160 + i * 16, ctx.zmmRegs[i].data(), 16);
+        }
+
+        return StatusCode::success;
+    }
+
+    StatusCode ZYEMU_FASTCALL fxrstor(detail::ThreadContext& ctx, const std::byte* buffer, std::uint64_t is64)
+    {
+        const auto mxcsr = loadField<std::uint32_t>(buffer, 24);
+        if ((mxcsr & ~getMxcsrMask()) != 0)
+        {
+            return StatusCode::exceptionGeneralProtection;
+        }
+
+        auto& x87 = ctx.x87;
+
+        x87.control = loadField<std::uint16_t>(buffer, 0);
+        x87.status = loadField<std::uint16_t>(buffer, 2);
+        x87.opcode = static_cast<std::uint16_t>(loadField<std::uint16_t>(buffer, 6) & 0x7FF);
+
+        if (is64 != 0)
+        {
+            ctx.x87InstrPointer64 = loadField<std::uint64_t>(buffer, 8);
+            ctx.x87DataPointer64 = loadField<std::uint64_t>(buffer, 16);
+            x87.instrSelector = 0;
+            x87.dataSelector = 0;
+        }
+        else
+        {
+            ctx.x87InstrPointer64 = loadField<std::uint32_t>(buffer, 8);
+            ctx.x87DataPointer64 = loadField<std::uint32_t>(buffer, 16);
+            x87.instrSelector = loadField<std::uint16_t>(buffer, 12);
+            x87.dataSelector = loadField<std::uint16_t>(buffer, 20);
+        }
+        x87.instrPointer = static_cast<std::uint32_t>(ctx.x87InstrPointer64);
+        x87.dataPointer = static_cast<std::uint32_t>(ctx.x87DataPointer64);
+
+        ctx.mxcsr = mxcsr;
+
+        for (std::size_t i = 0; i < 8; ++i)
+        {
+            std::memcpy(x87.regs[i].data(), buffer + 32 + i * 16, x87.regs[i].size());
+        }
+
+        const auto abridgedTag = loadField<std::uint8_t>(buffer, 4);
+        const auto top = getX87Top(x87.status);
+
+        std::uint16_t tag{};
+        for (std::uint32_t physical = 0; physical < 8; ++physical)
+        {
+            std::uint16_t value = 3;
+            if ((abridgedTag >> physical) & 1)
+            {
+                value = classifyX87Reg(x87.regs[(physical - top) & 7]);
+            }
+            tag |= static_cast<std::uint16_t>(value << (physical * 2));
+        }
+        x87.tag = tag;
+
+        for (std::size_t i = 0; i < 16; ++i)
+        {
+            std::memcpy(ctx.zmmRegs[i].data(), buffer + 160 + i * 16, 16);
+        }
 
         return StatusCode::success;
     }

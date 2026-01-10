@@ -25,7 +25,7 @@ namespace zyemu::x86
     private:
         std::int32_t _insertPos{};
         std::int32_t labelId{};
-        sfl::small_vector<Node, 64> _nodes;
+        sfl::static_vector<Node, 128> _nodes;
 
     public:
         void setInsertPos(std::int32_t pos)

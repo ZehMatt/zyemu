@@ -44,6 +44,9 @@ namespace zyemu
         // Execution errors.
         exceptionIntDivideError,
         exceptionIntOverflow,
+        exceptionFloatingPointError,
+        exceptionSimdFloatingPointError,
+        exceptionGeneralProtection,
     };
 
     inline std::ostream& operator<<(std::ostream& os, const StatusCode& status)
@@ -142,6 +145,15 @@ namespace zyemu
                 break;
             case StatusCode::exceptionIntOverflow:
                 os << "StatusCode::exceptionIntOverflow";
+                break;
+            case StatusCode::exceptionFloatingPointError:
+                os << "StatusCode::exceptionFloatingPointError";
+                break;
+            case StatusCode::exceptionSimdFloatingPointError:
+                os << "StatusCode::exceptionSimdFloatingPointError";
+                break;
+            case StatusCode::exceptionGeneralProtection:
+                os << "StatusCode::exceptionGeneralProtection";
                 break;
             default:
                 assert(false);
@@ -252,5 +264,7 @@ namespace zyemu
 
     using MemoryWriteHandler = StatusCode(ZYEMU_FASTCALL*)(
         ThreadId tid, uint64_t address, const void* buffer, size_t length, void* userData);
+
+    using InstructionHook = StatusCode(ZYEMU_FASTCALL*)(class Context& ctx, ThreadId tid, uint64_t ip, void* userData);
 
 } // namespace zyemu

@@ -1,7 +1,9 @@
+#include "testing.hpp"
 #include "memory.hpp"
 
+#include <array>
 #include <assembler.hpp>
-#include <gtest/gtest.h>
+#include <string>
 #include <zyemu/zyemu.hpp>
 
 namespace zyemu::tests
@@ -14,19 +16,12 @@ namespace zyemu::tests
         Reg expected;
     };
 
-    class ChangeRegSizeTest : public ::testing::TestWithParam<RegChangeCase>
+    static void changeRegSizeMatchesExpected(const RegChangeCase& param)
     {
-    };
-
-    TEST_P(ChangeRegSizeTest, MatchesExpected)
-    {
-        auto param = GetParam();
         ASSERT_EQ(x86::changeRegSize(param.input, param.size, param.high), param.expected);
     }
 
-    INSTANTIATE_TEST_SUITE_P(
-        AllRegisters, ChangeRegSizeTest,
-        ::testing::Values(
+    static const auto kRegChangeCases = std::to_array<RegChangeCase>({
             // rax family
             RegChangeCase{ x86::rax, 8, false, x86::al },   //
             RegChangeCase{ x86::rax, 8, true, x86::ah },    //
@@ -126,6 +121,10 @@ namespace zyemu::tests
             RegChangeCase{ x86::r15, 16, false, x86::r15w }, //
             RegChangeCase{ x86::r15, 32, false, x86::r15d }, //
             RegChangeCase{ x86::r15, 64, false, x86::r15 }   //
-            ));
+    });
+
+    static const bool kRegChangeCasesRegistered = testing::registerParamTests(
+        "AllRegisters/ChangeRegSizeTest.MatchesExpected", std::span<const RegChangeCase>(kRegChangeCases),
+        changeRegSizeMatchesExpected, [](const RegChangeCase&, std::size_t idx) { return std::to_string(idx); });
 
 } // namespace zyemu::tests

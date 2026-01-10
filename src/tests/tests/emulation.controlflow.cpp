@@ -1,7 +1,7 @@
+#include "testing.hpp"
 #include "memory.hpp"
 
 #include <array>
-#include <gtest/gtest.h>
 #include <string>
 #include <zyemu/zyemu.hpp>
 
@@ -19,20 +19,14 @@ namespace zyemu::tests
     static constexpr std::uint64_t kFallthrough = kBase + 2;
     static constexpr std::int8_t kDisplacement = 5;
 
-    class EmulationCondJumpTests : public ::testing::TestWithParam<JumpTestParam>
+    static void condJumpJcc(const JumpTestParam& p)
     {
-    };
-
-    TEST_P(EmulationCondJumpTests, Jcc)
-    {
-        const auto& p = GetParam();
-
         const auto kTestShellCode = std::to_array<std::uint8_t>({
             p.opcode, //
             0x05      //
         });
 
-        zyemu::CPU ctx{};
+        zyemu::Context ctx{};
         ASSERT_EQ(ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64), StatusCode::success);
         ctx.setMemReadHandler(memory::readHandler, nullptr);
         ctx.setMemWriteHandler(memory::writeHandler, nullptr);
@@ -51,9 +45,7 @@ namespace zyemu::tests
     }
 
     // clang-format off
-    INSTANTIATE_TEST_SUITE_P(
-        AllConditionalJumps, EmulationCondJumpTests,
-        ::testing::Values(
+    static const auto kJumpTestParams = std::to_array<JumpTestParam>({
             // JO (0x70) - overflow flag
             JumpTestParam{ "JO_OF0", 0x70, 0, kFallthrough },
             JumpTestParam{ "JO_OF1", 0x70, 1u << 11, kFallthrough + kDisplacement },
@@ -123,11 +115,12 @@ namespace zyemu::tests
             // JG (0x7F) - !ZF && (SF == OF)
             JumpTestParam{ "JG_SF0OF0ZF0", 0x7F, 0, kFallthrough + kDisplacement },
             JumpTestParam{ "JG_SF1OF1ZF0", 0x7F, (1u << 7) | (1u << 11), kFallthrough + kDisplacement },
-            JumpTestParam{ "JG_ZF1", 0x7F, 1u << 6, kFallthrough }),
+            JumpTestParam{ "JG_ZF1", 0x7F, 1u << 6, kFallthrough }
+    });
 
-        [](const ::testing::TestParamInfo<JumpTestParam>& info) { 
-            return info.param.name; 
-        });
+    static const bool kJumpTestParamsRegistered = testing::registerParamTests(
+        "AllConditionalJumps/EmulationCondJumpTests.Jcc", std::span<const JumpTestParam>(kJumpTestParams), condJumpJcc,
+        [](const JumpTestParam& p, std::size_t) { return p.name; });
 
     // clang-format on
 
@@ -139,7 +132,7 @@ namespace zyemu::tests
 
         std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));
 
-        zyemu::CPU ctx{};
+        zyemu::Context ctx{};
         ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
         ctx.setMemReadHandler(memory::readHandler, nullptr);
         ctx.setMemWriteHandler(memory::writeHandler, nullptr);
@@ -164,7 +157,7 @@ namespace zyemu::tests
 
         std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));
 
-        zyemu::CPU ctx{};
+        zyemu::Context ctx{};
         ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
         ctx.setMemReadHandler(memory::readHandler, nullptr);
         ctx.setMemWriteHandler(memory::writeHandler, nullptr);
@@ -190,7 +183,7 @@ namespace zyemu::tests
 
         std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));
 
-        zyemu::CPU ctx{};
+        zyemu::Context ctx{};
         ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
         ctx.setMemReadHandler(memory::readHandler, nullptr);
         ctx.setMemWriteHandler(memory::writeHandler, nullptr);
@@ -218,7 +211,7 @@ namespace zyemu::tests
         std::uint64_t testValue{ 0x1AF20384ECAB27F };
         std::memcpy(memory::kStackSpace + memory::kStackBaseOffset, &testValue, sizeof(testValue));
 
-        zyemu::CPU ctx{};
+        zyemu::Context ctx{};
         ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
         ctx.setMemReadHandler(memory::readHandler, nullptr);
         ctx.setMemWriteHandler(memory::writeHandler, nullptr);
@@ -261,7 +254,7 @@ namespace zyemu::tests
         std::uint64_t returnAddr{ memory::kShellCodeBaseAddress + sizeof(kTestShellCode) };
         std::memcpy(memory::kStackSpace + memory::kStackBaseOffset, &returnAddr, sizeof(returnAddr));
 
-        zyemu::CPU ctx{};
+        zyemu::Context ctx{};
         ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
         ctx.setMemReadHandler(memory::readHandler, nullptr);
         ctx.setMemWriteHandler(memory::writeHandler, nullptr);

@@ -86,6 +86,26 @@ namespace zyemu::codegen
             case ZYDIS_REGISTER_RFLAGS:
             case ZYDIS_REGISTER_RIP:
             case ZYDIS_REGISTER_EIP:
+            case ZYDIS_REGISTER_ST0:
+            case ZYDIS_REGISTER_ST1:
+            case ZYDIS_REGISTER_ST2:
+            case ZYDIS_REGISTER_ST3:
+            case ZYDIS_REGISTER_ST4:
+            case ZYDIS_REGISTER_ST5:
+            case ZYDIS_REGISTER_ST6:
+            case ZYDIS_REGISTER_ST7:
+            case ZYDIS_REGISTER_X87CONTROL:
+            case ZYDIS_REGISTER_X87STATUS:
+            case ZYDIS_REGISTER_X87TAG:
+            case ZYDIS_REGISTER_MM0:
+            case ZYDIS_REGISTER_MM1:
+            case ZYDIS_REGISTER_MM2:
+            case ZYDIS_REGISTER_MM3:
+            case ZYDIS_REGISTER_MM4:
+            case ZYDIS_REGISTER_MM5:
+            case ZYDIS_REGISTER_MM6:
+            case ZYDIS_REGISTER_MM7:
+            case ZYDIS_REGISTER_MXCSR:
                 return false;
             default:
                 break;

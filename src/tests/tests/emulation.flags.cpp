@@ -1,6 +1,6 @@
+#include "testing.hpp"
 #include "memory.hpp"
 
-#include <gtest/gtest.h>
 #include <zyemu/zyemu.hpp>
 
 namespace zyemu::tests
@@ -14,7 +14,7 @@ namespace zyemu::tests
         std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));
         std::memset(memory::kStackSpace, 0xCC, sizeof(memory::kStackSpace));
 
-        zyemu::CPU ctx{};
+        zyemu::Context ctx{};
         ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
         ctx.setMemReadHandler(memory::readHandler, nullptr);
         ctx.setMemWriteHandler(memory::writeHandler, nullptr);
@@ -48,7 +48,7 @@ namespace zyemu::tests
         std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));
         std::memset(memory::kStackSpace, 0xCC, sizeof(memory::kStackSpace));
 
-        zyemu::CPU ctx{};
+        zyemu::Context ctx{};
         ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
         ctx.setMemReadHandler(memory::readHandler, nullptr);
         ctx.setMemWriteHandler(memory::writeHandler, nullptr);
