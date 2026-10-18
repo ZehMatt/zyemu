@@ -39,36 +39,42 @@ namespace zyemu
 
         template<typename T> StatusCode setRegValue(ThreadId tid, Reg reg, T value)
         {
-            return setRegData(tid, reg, { reinterpret_cast<const std::byte*>(&value), sizeof(T) });
+            return setRegData(tid, reg, std::as_bytes(std::span{ &value, 1 }));
         }
 
         StatusCode getRegData(ThreadId tid, Reg reg, std::span<std::byte> buffer);
 
         template<typename T> StatusCode getRegValue(ThreadId tid, Reg reg, T& value)
         {
-            return getRegData(tid, reg, { reinterpret_cast<std::byte*>(&value), sizeof(T) });
+            return getRegData(tid, reg, std::as_writable_bytes(std::span{ &value, 1 }));
         }
 
         StatusCode step(ThreadId tid);
 
+        StatusCode mapMemory(std::uint64_t address, std::size_t size, MemoryProtection protection);
+
+        StatusCode protectMemory(std::uint64_t address, std::size_t size, MemoryProtection protection);
+
+        StatusCode unmapMemory(std::uint64_t address, std::size_t size);
+
         StatusCode writeMem(std::uint64_t address, std::span<const std::byte> data);
         StatusCode writeMem(std::uint64_t address, std::span<const std::uint8_t> data)
         {
-            return writeMem(address, std::span<const std::byte>(reinterpret_cast<const std::byte*>(data.data()), data.size()));
+            return writeMem(address, std::as_bytes(data));
         }
         template<typename T> StatusCode writeMemValue(std::uint64_t address, const T& value)
         {
-            return writeMem(address, { reinterpret_cast<const std::byte*>(&value), sizeof(T) });
+            return writeMem(address, std::as_bytes(std::span{ &value, 1 }));
         }
 
         StatusCode readMem(std::uint64_t address, std::span<std::byte> buffer);
         StatusCode readMem(std::uint64_t address, std::span<std::uint8_t> buffer)
         {
-            return readMem(address, std::span<std::byte>(reinterpret_cast<std::byte*>(buffer.data()), buffer.size()));
+            return readMem(address, std::as_writable_bytes(buffer));
         }
         template<typename T> StatusCode readMemValue(std::uint64_t address, T& value)
         {
-            return readMem(address, { reinterpret_cast<std::byte*>(&value), sizeof(T) });
+            return readMem(address, std::as_writable_bytes(std::span{ &value, 1 }));
         }
 
         void setInstructionHook(ZydisMnemonic mnemonic, InstructionHook callback, void* userData);

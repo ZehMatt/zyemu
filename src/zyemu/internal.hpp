@@ -5,6 +5,7 @@
 
 #include <Zydis/Decoder.h>
 #include <array>
+#include <atomic>
 #include <map>
 #include <sfl/map.hpp>
 #include <sfl/segmented_vector.hpp>
@@ -144,6 +145,32 @@ namespace zyemu
             void* userData{};
         };
 
+        inline constexpr std::size_t kPageShift = 12;
+        inline constexpr std::size_t kPageSize = std::size_t{ 1 } << kPageShift;
+        inline constexpr std::size_t kPageTableBits = 9;
+        inline constexpr std::size_t kPageTableEntries = std::size_t{ 1 } << kPageTableBits;
+        inline constexpr std::size_t kPageTableLevels = 4;
+
+        struct MemoryPage
+        {
+            std::atomic<std::uint32_t> refCount{ 1 };
+            alignas(64) std::array<std::byte, kPageSize> data{};
+        };
+
+        inline constexpr std::uintptr_t kPageEntryProtectionMask = 0x7;
+        static_assert(alignof(MemoryPage) > kPageEntryProtectionMask);
+
+        struct MemoryNode
+        {
+            std::atomic<std::uint32_t> refCount{ 1 };
+            std::array<void*, kPageTableEntries> entries{};
+        };
+
+        struct AddressSpace
+        {
+            void* root{};
+        };
+
         struct CPUState
         {
             ZydisMachineMode mode{};
@@ -158,6 +185,8 @@ namespace zyemu
 
             MemoryWriteHandler memWriteHandler{};
             void* memWriteUserData{};
+
+            AddressSpace memory{};
 
             sfl::small_vector<CacheRegion, 64> cacheRegions{};
             HashMap<std::uint64_t, CacheEntry> cacheEntries{};

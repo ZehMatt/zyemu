@@ -1,5 +1,6 @@
 #include "codecache.hpp"
 #include "codegen.hpp"
+#include "cpu.memory.hpp"
 #include "internal.hpp"
 #include "registers.hpp"
 #include "thread.hpp"
@@ -23,6 +24,8 @@ namespace zyemu
         {
             assert(false);
         }
+
+        memory::destroy(state);
 
         delete state;
         state = nullptr;
@@ -228,8 +231,8 @@ namespace zyemu
             const auto pageOffset = (address + i) & 0xFFF;
             const auto readSize = std::min<std::size_t>(optimalReadSize, 0x1000 - pageOffset);
 
-            if (auto status = state->memReadHandler(
-                    tid, address + i, instrData.buffer().data() + i, readSize, state->memReadUserData);
+            if (auto status = memory::readMemory(
+                    state, tid, address + i, instrData.buffer().data() + i, readSize, MemoryProtection::execute);
                 status != StatusCode::success)
             {
                 return status;
@@ -274,7 +277,8 @@ namespace zyemu
             const auto length = cacheEntry->instrData.length;
 
             std::array<std::byte, 16> currentBytes;
-            if (auto status = state->memReadHandler(tid, rip, currentBytes.data(), length, state->memReadUserData);
+            if (auto status = memory::readMemory(
+                    state, tid, rip, currentBytes.data(), length, MemoryProtection::execute);
                 status != StatusCode::success)
             {
                 return status;
@@ -320,34 +324,39 @@ namespace zyemu
         return StatusCode::success;
     }
 
+    StatusCode Context::mapMemory(std::uint64_t address, std::size_t size, MemoryProtection protection)
+    {
+        return memory::map(state, address, size, protection);
+    }
+
+    StatusCode Context::protectMemory(std::uint64_t address, std::size_t size, MemoryProtection protection)
+    {
+        return memory::protect(state, address, size, protection);
+    }
+
+    StatusCode Context::unmapMemory(std::uint64_t address, std::size_t size)
+    {
+        return memory::unmap(state, address, size);
+    }
+
     StatusCode Context::writeMem(std::uint64_t address, std::span<const std::byte> data)
     {
-        if (state->memWriteHandler == nullptr)
-        {
-            return StatusCode::missingMemoryHandler;
-        }
-
         if (data.empty())
         {
             return StatusCode::success;
         }
 
-        return state->memWriteHandler(ThreadId::invalid, address, data.data(), data.size(), state->memWriteUserData);
+        return memory::writeMemory(state, ThreadId::invalid, address, data.data(), data.size(), MemoryProtection::none);
     }
 
     StatusCode Context::readMem(std::uint64_t address, std::span<std::byte> buffer)
     {
-        if (state->memReadHandler == nullptr)
-        {
-            return StatusCode::missingMemoryHandler;
-        }
-
         if (buffer.empty())
         {
             return StatusCode::success;
         }
 
-        return state->memReadHandler(ThreadId::invalid, address, buffer.data(), buffer.size(), state->memReadUserData);
+        return memory::readMemory(state, ThreadId::invalid, address, buffer.data(), buffer.size(), MemoryProtection::none);
     }
 
     void Context::setInstructionHook(ZydisMnemonic mnemonic, InstructionHook callback, void* userData)

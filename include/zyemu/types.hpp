@@ -47,6 +47,7 @@ namespace zyemu
         exceptionFloatingPointError,
         exceptionSimdFloatingPointError,
         exceptionGeneralProtection,
+        exceptionPageFault,
     };
 
     inline std::ostream& operator<<(std::ostream& os, const StatusCode& status)
@@ -155,6 +156,9 @@ namespace zyemu
             case StatusCode::exceptionGeneralProtection:
                 os << "StatusCode::exceptionGeneralProtection";
                 break;
+            case StatusCode::exceptionPageFault:
+                os << "StatusCode::exceptionPageFault";
+                break;
             default:
                 assert(false);
                 break;
@@ -246,6 +250,24 @@ namespace zyemu
     {
         invalid = 0xFFFFFFFFU,
     };
+
+    enum class MemoryProtection : std::uint8_t
+    {
+        none = 0,
+        read = 1U << 0,
+        write = 1U << 1,
+        execute = 1U << 2,
+    };
+
+    constexpr MemoryProtection operator|(MemoryProtection a, MemoryProtection b)
+    {
+        return static_cast<MemoryProtection>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
+    }
+
+    constexpr MemoryProtection operator&(MemoryProtection a, MemoryProtection b)
+    {
+        return static_cast<MemoryProtection>(static_cast<std::uint8_t>(a) & static_cast<std::uint8_t>(b));
+    }
 
     // TODO: Move this into platform.hpp
 #ifdef _WIN32
