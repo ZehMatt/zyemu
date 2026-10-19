@@ -97,6 +97,21 @@ namespace zyemu::codegen
         return res;
     }
 
+    static bool isAbsoluteMem(const Mem& mem)
+    {
+        return mem.base.value == ZYDIS_REGISTER_NONE && mem.index.value == ZYDIS_REGISTER_NONE;
+    }
+
+    static void emitAddressCalc(x86::Assembler& ar, Reg dst, const Mem& mem)
+    {
+        if (isAbsoluteMem(mem))
+        {
+            ar.mov(dst, Imm(static_cast<std::int64_t>(mem.disp)));
+            return;
+        }
+        ar.lea(dst, getAddressMem(mem));
+    }
+
     // Memory operation helper functions
     static StatusCode performMemoryRead(
         GeneratorState& state, const Mem& memSrc, std::int32_t bitSize, std::optional<std::int32_t> bufferOffset = {})
@@ -110,7 +125,7 @@ namespace zyemu::codegen
         const auto regFrame = state.regStackFrame;
 
         // Setup call parameters
-        ar.lea(x86::rdx, getAddressMem(memSrc));                       // Address
+        emitAddressCalc(ar, x86::rdx, memSrc);                        // Address
         ar.lea(x86::r8, x86::qword_ptr(regFrame, bufferOffset.value_or(state.memoryRWArea))); // Buffer
         ar.mov(x86::rcx, state.regCtx);                                // Context
         ar.mov(x86::r9, Imm(bitSize / 8));                             // Size in bytes
@@ -209,7 +224,7 @@ namespace zyemu::codegen
         saver.saveRegsForCall();
 
         // Setup call parameters
-        ar.lea(x86::rdx, getAddressMem(memDst));                       // Address
+        emitAddressCalc(ar, x86::rdx, memDst);                        // Address
         ar.lea(x86::r8, x86::qword_ptr(regFrame, bufferOffset.value_or(state.memoryRWArea))); // Buffer
         ar.mov(x86::rcx, state.regCtx);                                // Context
         ar.mov(x86::r9, Imm(bitSize / 8));                             // Size in bytes
@@ -477,7 +492,7 @@ namespace zyemu::codegen
             ar.mov(regTemp32, x86::dword_ptr(state.regCtx, kX87DataPointerOffset));
             ar.cmp(regTemp32, x86::dword_ptr(state.regStackFrame, state.x87PointerArea + 4));
             ar.jz(lblSkipDp);
-            ar.lea(regTemp64, memOp);
+            emitAddressCalc(ar, regTemp64, memOp);
             ar.mov(x86::dword_ptr(state.regCtx, kX87DataPointerOffset), regTemp32);
             ar.mov(x86::qword_ptr(state.regCtx, kX87DataPointer64Offset), regTemp64);
             ar.bind(lblSkipDp);
@@ -673,6 +688,20 @@ namespace zyemu::codegen
                 {
                     newInstr.operands.push_back(*newOp);
                 }
+            }
+
+            if (newInstr.mnemonic == ZYDIS_MNEMONIC_LEA && newInstr.operands.size() == 2
+                && std::holds_alternative<Mem>(newInstr.operands[1]) && isAbsoluteMem(std::get<Mem>(newInstr.operands[1])))
+            {
+                auto address = static_cast<std::uint64_t>(std::get<Mem>(newInstr.operands[1]).disp);
+                const auto width = std::min<std::uint32_t>(instr.decoded.address_width, instr.decoded.operand_width);
+                if (width < 64)
+                {
+                    address &= (std::uint64_t{ 1 } << width) - 1;
+                }
+
+                newInstr.mnemonic = ZYDIS_MNEMONIC_MOV;
+                newInstr.operands[1] = Imm(static_cast<std::int64_t>(address));
             }
 
             if (isX87Waiting)
@@ -1547,7 +1576,7 @@ namespace zyemu::codegen
 
         const auto lblGp = ar.createLabel();
 
-        ar.lea(*regTemp, getAddressMem(mem));
+        emitAddressCalc(ar, *regTemp, mem);
         ar.test(x86::changeRegSize(*regTemp, 32), Imm(15));
         ar.jnz(lblGp);
 
@@ -1630,7 +1659,7 @@ namespace zyemu::codegen
         ar.sar(*regDisp, Imm(bitShift));
         ar.shl(*regDisp, Imm(byteShift));
 
-        ar.lea(*regAddr, getAddressMem(getGuestMem(state, opBase)));
+        emitAddressCalc(ar, *regAddr, getGuestMem(state, opBase));
         ar.add(*regAddr, *regDisp);
 
         Mem memUnit{};

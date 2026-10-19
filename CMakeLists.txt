@@ -108,6 +108,7 @@ set(zyemu-tests_SOURCES
 	"src/tests/tests/emulation.controlflow.cpp"
 	"src/tests/tests/emulation.flags.cpp"
 	"src/tests/tests/emulation.memory.cpp"
+	"src/tests/tests/emulation.riprel.cpp"
 	"src/tests/tests/memory.hpp"
 	"src/tests/tests/memory.pages.cpp"
 	"src/tests/tests/registers.cpp"
