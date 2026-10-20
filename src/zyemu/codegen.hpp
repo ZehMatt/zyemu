@@ -17,6 +17,7 @@ namespace zyemu::codegen
     struct GeneratorState
     {
         ZydisMachineMode mode{};
+        CpuModel cpuModel{};
         x86::Assembler assembler;
         Label lblPrologue{};
         Label lblExit{};

@@ -129,6 +129,46 @@ namespace zyemu
             }
         };
 
+        enum class FlagFormula : std::uint8_t
+        {
+            native,
+            keep,
+            zero,
+            one,
+            resultZF,
+            resultSF,
+            resultPF,
+            bitScanPF,
+            asIfOne,
+            lastStep,
+        };
+
+        inline constexpr std::size_t kFixupFlagCount = 6;
+
+        struct FixupOperand
+        {
+            ZydisRegister reg{};
+            ZydisRegister base{};
+            ZydisRegister index{};
+            std::uint8_t scale{};
+            bool isMemory{};
+            std::int64_t disp{};
+        };
+
+        struct FlagFixup
+        {
+            ZydisMnemonic mnemonic{};
+            std::uint8_t size{};
+            std::uint8_t addressWidth{};
+            bool hasCount{};
+            bool countIsCl{};
+            bool wrapDoubleShift16{};
+            std::uint8_t countImm{};
+            FixupOperand value{};
+            FixupOperand source{};
+            std::array<FlagFormula, kFixupFlagCount> formulas{};
+        };
+
         struct CacheEntry
         {
             std::uint64_t address{};
@@ -136,6 +176,7 @@ namespace zyemu
             std::uint32_t size{};
             ZydisMnemonic mnemonic{};
             CodeCacheFunc func{};
+            const FlagFixup* flagFixup{};
             InstructionData instrData{};
         };
 
@@ -174,6 +215,7 @@ namespace zyemu
         struct CPUState
         {
             ZydisMachineMode mode{};
+            CpuModel cpuModel{ CpuModel::host };
             ZydisDecoder decoder{};
             ZydisDecoder ldeDecoder{};
 
@@ -190,6 +232,7 @@ namespace zyemu
 
             sfl::small_vector<CacheRegion, 64> cacheRegions{};
             HashMap<std::uint64_t, CacheEntry> cacheEntries{};
+            sfl::segmented_vector<FlagFixup, 64> flagFixups{};
         };
 
     } // namespace detail

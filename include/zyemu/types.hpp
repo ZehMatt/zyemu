@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <ostream>
@@ -48,6 +49,7 @@ namespace zyemu
         exceptionSimdFloatingPointError,
         exceptionGeneralProtection,
         exceptionPageFault,
+        exceptionInvalidOpcode,
     };
 
     inline std::ostream& operator<<(std::ostream& os, const StatusCode& status)
@@ -159,6 +161,9 @@ namespace zyemu
             case StatusCode::exceptionPageFault:
                 os << "StatusCode::exceptionPageFault";
                 break;
+            case StatusCode::exceptionInvalidOpcode:
+                os << "StatusCode::exceptionInvalidOpcode";
+                break;
             default:
                 assert(false);
                 break;
@@ -249,6 +254,17 @@ namespace zyemu
     enum class ThreadId : std::uint32_t
     {
         invalid = 0xFFFFFFFFU,
+    };
+
+    enum class CpuModel : std::uint8_t
+    {
+        host,
+        intelNehalem,
+        intelHaswell,
+        intelGracemont,
+        intelPantherLake,
+        amdZen1,
+        amdZen4,
     };
 
     enum class MemoryProtection : std::uint8_t

@@ -3,6 +3,7 @@
 #include "assembler.hpp"
 #include "codegen.data.hpp"
 #include "cpu.memory.hpp"
+#include "cpu.models.hpp"
 #include "cpu.software.hpp"
 #include "thread.hpp"
 
@@ -2011,6 +2012,43 @@ namespace zyemu::codegen
         return StatusCode::success;
     }
 
+    static StatusCode generateHandlerCpuid(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        if (state.cpuModel == CpuModel::host)
+        {
+            return generateHandlerGeneric(state, instr);
+        }
+
+        auto& ar = state.assembler;
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+
+        {
+            CallSaveRestore callSave(state);
+
+            callSave.saveRaxIfNeeded();
+            callSave.saveRegsForCall();
+
+            ar.mov(x86::rcx, state.regCtx);
+
+            ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, -32));
+            ar.mov(x86::rax, Imm(&models::cpuidHandler));
+            ar.call(x86::rax);
+            ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, 32));
+
+            callSave.restore();
+        }
+
+        state.exitSyncRegs = false;
+
+        ar.test(state.regStatus, state.regStatus);
+        ar.jnz(state.lblExitFailure);
+
+        ar.add(x86::qword_ptr(state.regCtx, ctxIpInfo.offset), Imm(instr.decoded.length));
+        ar.mov(state.regStatus, Imm(StatusCode::success));
+
+        return StatusCode::success;
+    }
+
     static constexpr auto kBodyHandlers = std::invoke([]() {
         //
         std::array<BodyGeneratorHandler, ZYDIS_MNEMONIC_MAX_VALUE> handlers{};
@@ -2025,6 +2063,8 @@ namespace zyemu::codegen
         // Specific handlers.
         assignHandler(ZYDIS_MNEMONIC_DIV, generateHandlerDiv);
         assignHandler(ZYDIS_MNEMONIC_IDIV, generateHandlerIdiv);
+
+        assignHandler(ZYDIS_MNEMONIC_CPUID, generateHandlerCpuid);
 
         assignHandler(ZYDIS_MNEMONIC_PUSHF, generateHandlerPushFlags);
         assignHandler(ZYDIS_MNEMONIC_PUSHFD, generateHandlerPushFlags);

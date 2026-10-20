@@ -25,6 +25,8 @@ namespace zyemu
 
         StatusCode setMode(ZydisMachineMode mode);
 
+        StatusCode setCpuModel(CpuModel model);
+
         void setMemReadHandler(MemoryReadHandler callback, void* userData);
 
         void setMemWriteHandler(MemoryWriteHandler callback, void* userData);

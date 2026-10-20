@@ -183,4 +183,12 @@ namespace zyemu::platform
         return hasCapability(HostCapabilities::lzcnt);
     }
 
+    std::array<std::uint32_t, 4> hostCpuid(std::uint32_t leaf, std::uint32_t subleaf) noexcept
+    {
+        int regs[4] = {};
+        cpuid(regs, static_cast<int>(leaf), static_cast<int>(subleaf));
+        return { static_cast<std::uint32_t>(regs[0]), static_cast<std::uint32_t>(regs[1]),
+                 static_cast<std::uint32_t>(regs[2]), static_cast<std::uint32_t>(regs[3]) };
+    }
+
 } // namespace zyemu::platform

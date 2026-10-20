@@ -1,5 +1,8 @@
 #pragma once
 
+#include <array>
+#include <cstdint>
+
 namespace zyemu::platform
 {
 
@@ -31,5 +34,7 @@ namespace zyemu::platform
     bool supportsBMI2() noexcept;
 
     bool supportsLZCNT() noexcept;
+
+    std::array<std::uint32_t, 4> hostCpuid(std::uint32_t leaf, std::uint32_t subleaf) noexcept;
 
 } // namespace zyemu::platform

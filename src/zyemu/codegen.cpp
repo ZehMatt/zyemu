@@ -3,6 +3,7 @@
 #include "assembler.hpp"
 #include "codecache.hpp"
 #include "codegen.data.hpp"
+#include "cpu.models.hpp"
 #include "internal.hpp"
 #include "platform.hpp"
 #include "registers.hpp"
@@ -758,6 +759,22 @@ namespace zyemu::codegen
             return StatusCode::invalidInstruction;
         }
 
+        std::array<std::uint8_t, 15> legacyBytes{};
+        const auto legacyLength = models::getLegacyBitScanBytes(
+            cpuState->cpuModel, instr.decoded,
+            { reinterpret_cast<const std::uint8_t*>(instrBytes.data()), instrBytes.size() }, legacyBytes);
+        if (legacyLength != 0)
+        {
+            const auto originalLength = instr.decoded.length;
+            if (auto status = ZydisDecoderDecodeFull(
+                    &cpuState->decoder, legacyBytes.data(), legacyLength, &instr.decoded, instr.operands);
+                status != ZYAN_STATUS_SUCCESS)
+            {
+                return StatusCode::invalidInstruction;
+            }
+            instr.decoded.length = originalLength;
+        }
+
         // Handle some Zydis inaccuracies, before extracting the information.
         switch (instr.decoded.mnemonic)
         {
@@ -892,8 +909,23 @@ namespace zyemu::codegen
             return decoded.getError();
         }
 
+        const auto cpuModel = cpuState->cpuModel;
+        if (cpuModel != CpuModel::host)
+        {
+            if (!models::isSupported(cpuModel, decoded->decoded))
+            {
+                return StatusCode::exceptionInvalidOpcode;
+            }
+
+            if (!models::isSupportedByHost(decoded->decoded))
+            {
+                return StatusCode::invalidInstruction;
+            }
+        }
+
         // Generate instruction handler.
         GeneratorState state{};
+        state.cpuModel = cpuModel;
         if (auto res = generateInstructionHandler(state, *decoded); res != StatusCode::success)
         {
             return res;
@@ -945,6 +977,15 @@ namespace zyemu::codegen
         entry.mnemonic = decoded->decoded.mnemonic;
         entry.func = reinterpret_cast<detail::CodeCacheFunc>(baseAddress);
         entry.instrData = instrData;
+
+        if (cpuModel != CpuModel::host)
+        {
+            detail::FlagFixup fixup{};
+            if (models::buildFlagFixup(cpuModel, decoded->decoded, decoded->operands, fixup))
+            {
+                entry.flagFixup = &cpuState->flagFixups.emplace_back(fixup);
+            }
+        }
 
         // Insert into the cache.
 #ifndef NEW_CACHE_LOOKUP

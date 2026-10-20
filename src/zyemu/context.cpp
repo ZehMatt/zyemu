@@ -1,6 +1,7 @@
 #include "codecache.hpp"
 #include "codegen.hpp"
 #include "cpu.memory.hpp"
+#include "cpu.models.hpp"
 #include "internal.hpp"
 #include "registers.hpp"
 #include "thread.hpp"
@@ -74,6 +75,22 @@ namespace zyemu
         return StatusCode::success;
     }
 
+    StatusCode Context::setCpuModel(CpuModel model)
+    {
+        if (!models::isValidModel(model))
+        {
+            return StatusCode::invalidArgument;
+        }
+
+        if (state->cpuModel != model)
+        {
+            state->cpuModel = model;
+            clearCodeCache();
+        }
+
+        return StatusCode::success;
+    }
+
     void Context::setMemReadHandler(MemoryReadHandler callback, void* userData)
     {
         state->memReadHandler = callback;
@@ -89,6 +106,7 @@ namespace zyemu
     void Context::clearCodeCache()
     {
         state->cacheEntries.clear();
+        state->flagFixups.clear();
         for (auto& region : state->cacheRegions)
         {
             region.size = 0;
@@ -259,6 +277,22 @@ namespace zyemu
         return StatusCode::invalidInstruction;
     }
 
+    static StatusCode execute(CPUState* state, ThreadContext& ctx, CodeCacheFunc func, const FlagFixup* fixup)
+    {
+        if (fixup == nullptr)
+        {
+            return func(&ctx);
+        }
+
+        const auto snapshot = models::captureFlags(state, ctx, *fixup);
+        const auto status = func(&ctx);
+        if (status == StatusCode::success)
+        {
+            models::applyFlags(state, ctx, *fixup, snapshot);
+        }
+        return status;
+    }
+
     StatusCode Context::step(ThreadId tid)
     {
         auto* th = getThread(state, tid);
@@ -291,8 +325,7 @@ namespace zyemu
                     return instrHook.callback(*this, tid, rip, instrHook.userData);
                 }
 
-                const auto& func = cacheEntry->func;
-                return func(&ctx);
+                return execute(state, ctx, cacheEntry->func, cacheEntry->flagFixup);
             }
         }
 
@@ -315,7 +348,8 @@ namespace zyemu
             return result.getError();
         }
 
-        const auto execRes = result.getValue()(&ctx);
+        const auto* newEntry = state->cacheEntries.find(rip);
+        const auto execRes = execute(state, ctx, result.getValue(), newEntry != nullptr ? newEntry->flagFixup : nullptr);
         if (execRes != StatusCode::success)
         {
             return execRes;
