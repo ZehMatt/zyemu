@@ -44,6 +44,22 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    if (args.size() >= 2 && args[0] == "--cpu")
+    {
+        zyemu::tests::TestDataOptions options{};
+        options.cpuDirectory = args[1];
+
+        const auto model = zyemu::tests::getModelForCpuDirectory(options.cpuDirectory);
+        if (!model)
+        {
+            std::println("No cpu model for: {}", options.cpuDirectory);
+            return 1;
+        }
+        options.model = *model;
+
+        return zyemu::tests::runTestData({ args.begin() + 2, args.end() }, options);
+    }
+
     const auto unitTestResult = zyemu::tests::testing::runAllTests();
     const auto testDataResult = zyemu::tests::runTestData(args);
 
