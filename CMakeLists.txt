@@ -11,6 +11,7 @@ project(zyemu)
 
 option(ZYEMU_BUILD_TESTS "Build the zyemu tests" ${PROJECT_IS_TOP_LEVEL})
 option(ZYEMU_BUILD_BENCHMARKS "Build the zyemu benchmarks" ${PROJECT_IS_TOP_LEVEL})
+option(ZYEMU_BUILD_EXAMPLES "Build the zyemu examples" ${PROJECT_IS_TOP_LEVEL})
 
 # Subdirectory: thirdparty
 set(CMAKE_FOLDER thirdparty)
@@ -189,4 +190,8 @@ if(ZYEMU_BUILD_BENCHMARKS)
 	target_link_options(zyemu-benchmarks PRIVATE
 		"$<$<CONFIG:Release>:/DEBUG>"
 	)
+endif()
+
+if(ZYEMU_BUILD_EXAMPLES)
+	add_subdirectory(examples)
 endif()
