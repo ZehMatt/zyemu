@@ -78,30 +78,6 @@ target_link_options(zyemu PRIVATE
 	"$<$<CONFIG:Release>:/DEBUG>"
 )
 
-# Target: zyemu-playground
-set(zyemu-playground_SOURCES
-	"src/playground/main.cpp"
-)
-
-add_executable(zyemu-playground)
-
-target_sources(zyemu-playground PRIVATE ${zyemu-playground_SOURCES})
-source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${zyemu-playground_SOURCES})
-
-target_compile_features(zyemu-playground PRIVATE
-	cxx_std_23
-)
-
-target_link_libraries(zyemu-playground PRIVATE
-	zyemu::zyemu
-)
-
-target_link_options(zyemu-playground PRIVATE
-	"$<$<CONFIG:Release>:/DEBUG>"
-)
-
-set_property(DIRECTORY ${PROJECT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT zyemu-playground)
-
 # Target: zyemu-tests
 set(zyemu-tests_SOURCES
 	"src/tests/testing.hpp"
