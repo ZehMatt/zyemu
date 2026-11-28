@@ -499,6 +499,27 @@ namespace zyemu::codegen
         const auto baseReg = state.regCtx;
         const auto frameReg = state.regStackFrame;
 
+        const auto nonVolatileSimdRegs = getLargestNonVolatileSimdRegs();
+
+        std::int32_t saveAreaSize = 0;
+        for (const auto reg : state.usedGpRegs)
+        {
+            if (std::ranges::contains(kNonVolatileGpRegs64, reg))
+            {
+                saveAreaSize += ZydisRegisterGetWidth(state.mode, reg) / 8;
+            }
+        }
+        for (const auto reg : state.usedSimdRegs)
+        {
+            if (std::ranges::contains(nonVolatileSimdRegs, reg))
+            {
+                saveAreaSize += ZydisRegisterGetWidth(state.mode, reg) / 8;
+            }
+        }
+
+        state.volatileRegArea = state.stackFrameSize;
+        state.stackFrameSize += (saveAreaSize + 15) & ~15;
+
         // Home area prologue.
         ar.bind(state.lblPrologue);
 
@@ -508,8 +529,6 @@ namespace zyemu::codegen
         ar.mov(frameReg, x86::rsp); // Save the stack frame pointer.
 
         // Save non-volatile GP registers.
-        state.volatileRegArea = 64;
-
         std::int32_t savedOffset = state.volatileRegArea;
         for (const auto reg : state.usedGpRegs)
         {
@@ -522,7 +541,6 @@ namespace zyemu::codegen
         }
 
         // Save non-volatile SIMD registers.
-        const auto nonVolatileSimdRegs = getLargestNonVolatileSimdRegs();
         for (const auto reg : state.usedSimdRegs)
         {
             if (std::ranges::contains(nonVolatileSimdRegs, reg))
@@ -532,7 +550,7 @@ namespace zyemu::codegen
                 {
                     ar.movups(x86::ptr(regBitSize, frameReg, savedOffset), reg);
                 }
-                else if (reg.isYmm())
+                else if (reg.isYmm() || reg.isZmm())
                 {
                     ar.vmovups(x86::ptr(regBitSize, frameReg, savedOffset), reg);
                 }
@@ -566,7 +584,7 @@ namespace zyemu::codegen
                 {
                     ar.movups(remappedReg, x86::ptr(ctxRegInfo.bitSize, baseReg, ctxRegInfo.offset));
                 }
-                else if (remappedReg.isYmm())
+                else if (remappedReg.isYmm() || remappedReg.isZmm())
                 {
                     ar.vmovups(remappedReg, x86::ptr(ctxRegInfo.bitSize, baseReg, ctxRegInfo.offset));
                 }
@@ -618,7 +636,7 @@ namespace zyemu::codegen
                     {
                         ar.movups(x86::ptr(ctxRegInfo.bitSize, baseReg, ctxRegInfo.offset), remappedReg);
                     }
-                    else if (remappedReg.isYmm())
+                    else if (remappedReg.isYmm() || remappedReg.isZmm())
                     {
                         ar.vmovups(x86::ptr(ctxRegInfo.bitSize, baseReg, ctxRegInfo.offset), remappedReg);
                     }
@@ -668,7 +686,7 @@ namespace zyemu::codegen
                 {
                     ar.movups(reg, x86::ptr(regBitSize, frameReg, savedOffset));
                 }
-                else if (reg.isYmm())
+                else if (reg.isYmm() || reg.isZmm())
                 {
                     ar.vmovups(reg, x86::ptr(regBitSize, frameReg, savedOffset));
                 }

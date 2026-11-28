@@ -171,7 +171,7 @@ namespace zyemu::codegen
             {
                 ar.movups(x86::ptr(bitSize, regFrame, state.memoryRWArea), reg);
             }
-            else if (reg.isYmm())
+            else if (reg.isYmm() || reg.isZmm())
             {
                 ar.vmovups(x86::ptr(bitSize, regFrame, state.memoryRWArea), reg);
             }
