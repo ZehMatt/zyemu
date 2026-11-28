@@ -8,6 +8,7 @@
 #include <atomic>
 #include <charconv>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -26,6 +27,15 @@ namespace zyemu::tests
     {
         constexpr std::string_view kTestDataRoot = "H:/TestData/x86-instruction-test-vectors/raw";
         constexpr std::string_view kDefaultCpuDirectory = "Intel_R_Core_TM_i7_8700K_CPU_3_70GHz_f6m158s10";
+
+        std::filesystem::path getTestDataRoot()
+        {
+            if (const char* root = std::getenv("ZYEMU_TESTDATA_DIR"); root != nullptr && *root != '\0')
+            {
+                return root;
+            }
+            return kTestDataRoot;
+        }
 
         constexpr std::size_t kMaxReportedFailures = 10;
 
@@ -772,7 +782,7 @@ namespace zyemu::tests
     {
         std::vector<std::string> names;
 
-        const auto directory = std::filesystem::path(kTestDataRoot) / kDefaultCpuDirectory;
+        const auto directory = getTestDataRoot() / kDefaultCpuDirectory;
 
         std::error_code ec;
         for (const auto& entry : std::filesystem::directory_iterator(directory, ec))
@@ -791,7 +801,7 @@ namespace zyemu::tests
     {
         std::vector<std::filesystem::path> files;
 
-        const auto directory = std::filesystem::path(kTestDataRoot)
+        const auto directory = getTestDataRoot()
             / (options.cpuDirectory.empty() ? std::string(kDefaultCpuDirectory) : options.cpuDirectory);
         const auto directoryName = directory.string();
 

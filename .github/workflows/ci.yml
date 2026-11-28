@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HF_DATASET: BinPrey/x86-instruction-test-vectors
+  TESTDATA_CPU: Intel_R_Core_TM_i7_8700K_CPU_3_70GHz_f6m158s10
+  ZYEMU_TESTDATA_DIR: ${{ github.workspace }}/testdata
+
+jobs:
+  build:
+    name: Windows ${{ matrix.config }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Debug, Release]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Resolve test data revision
+        id: testdata
+        run: |
+          $info = Invoke-RestMethod "https://huggingface.co/api/datasets/$env:HF_DATASET/revision/main"
+          "sha=$($info.sha)" >> $env:GITHUB_OUTPUT
+
+      - name: Cache test data
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: testdata
+          key: testdata-${{ env.TESTDATA_CPU }}-${{ steps.testdata.outputs.sha }}
+
+      - name: Fetch test data
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ProgressPreference = 'SilentlyContinue'
+          $base = "https://huggingface.co/datasets/$env:HF_DATASET/resolve/${{ steps.testdata.outputs.sha }}"
+          $work = Join-Path $env:RUNNER_TEMP hf
+          $tools = Join-Path $work tools
+          New-Item -ItemType Directory -Force $tools | Out-Null
+          foreach ($f in 'package.json', 'package-lock.json', 'to_raw.mjs') {
+            Invoke-WebRequest "$base/tools/$f" -OutFile (Join-Path $tools $f)
+          }
+          $parquet = Join-Path $work "$env:TESTDATA_CPU.parquet"
+          Invoke-WebRequest "$base/data/$env:TESTDATA_CPU.parquet" -OutFile $parquet
+          npm ci --prefix $tools
+          node (Join-Path $tools to_raw.mjs) $parquet (Join-Path $env:ZYEMU_TESTDATA_DIR $env:TESTDATA_CPU)
+
+      - name: Configure
+        run: cmake -B build -A x64
+
+      - name: Build
+        run: cmake --build build --config ${{ matrix.config }} -j 4
+
+      - name: Test
+        run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure -j 4
