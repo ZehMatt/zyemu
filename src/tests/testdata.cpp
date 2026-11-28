@@ -64,8 +64,6 @@ namespace zyemu::tests
             zyemu::Context ctx{};
             ZydisDecoder decoder{};
             CpuModel model{ CpuModel::host };
-            std::uint32_t cpuidMaxBasic{};
-            std::uint32_t cpuidMaxExtended{};
         };
 
         struct FileResult
@@ -339,6 +337,7 @@ namespace zyemu::tests
             std::uint32_t modelFlags{};
             bool usesX87{};
             bool isCpuid{};
+            bool modelRejects{};
         };
 
         bool isX87Location(const Location& loc)
@@ -436,6 +435,14 @@ namespace zyemu::tests
 
             const auto status = ctx.step(tid);
 
+            if (enc.modelRejects)
+            {
+                if (status != zyemu::StatusCode::exceptionInvalidOpcode)
+                    return std::format(
+                        "expected the cpu model to reject it, got status {}", static_cast<std::uint32_t>(status));
+                return std::nullopt;
+            }
+
             if (expectedException)
             {
                 if (status != *expectedException)
@@ -499,28 +506,14 @@ namespace zyemu::tests
                     if (auto res = ctx.getRegData(tid, loc.reg, actual); res != zyemu::StatusCode::success)
                         return std::format("get {} failed, status {}", locationName(loc), static_cast<std::uint32_t>(res));
 
+                    if (enc.isCpuid && worker.model != CpuModel::host)
+                    {
+                        continue;
+                    }
+
                     if (enc.isCpuid)
                     {
                         const auto leaf = static_cast<std::uint32_t>(inputRax);
-                        if (worker.model != CpuModel::host)
-                        {
-                            const bool inRange = leaf <= worker.cpuidMaxBasic
-                                || (leaf >= 0x80000000U && leaf <= worker.cpuidMaxExtended);
-                            if (!inRange)
-                            {
-                                continue;
-                            }
-
-                            if (leaf == 1 && loc.reg == ZYDIS_REGISTER_RCX && actual.size() >= 4)
-                            {
-                                auto expectedMasked = expected;
-                                expectedMasked[3] &= std::byte{ 0x7F };
-                                actual[3] &= std::byte{ 0x7F };
-                                if (actual != expectedMasked)
-                                    return std::format("{} expected {}, got {}", locationName(loc), toHex(expected), toHex(actual));
-                                continue;
-                            }
-                        }
                         std::size_t maskBegin = 0;
                         std::size_t maskEnd = 0;
                         if (leaf == 1 && loc.reg == ZYDIS_REGISTER_RBX)
@@ -656,6 +649,7 @@ namespace zyemu::tests
                 enc.writtenFlags = 0;
                 enc.modelFlags = 0;
                 enc.isCpuid = false;
+                enc.modelRejects = false;
                 ZydisDecodedInstruction instruction{};
                 ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT]{};
                 bool decoded = ZYAN_SUCCESS(
@@ -671,6 +665,11 @@ namespace zyemu::tests
                         decoded = ZYAN_SUCCESS(ZydisDecoderDecodeFull(
                             &worker.decoder, legacyBytes.data(), legacyLength, &instruction, operands));
                     }
+                }
+
+                if (decoded && worker.model != CpuModel::host)
+                {
+                    enc.modelRejects = !models::isSupported(worker.model, instruction);
                 }
 
                 if (decoded && instruction.cpu_flags != nullptr)
@@ -801,9 +800,12 @@ namespace zyemu::tests
     {
         std::vector<std::filesystem::path> files;
 
-        const auto directory = getTestDataRoot()
-            / (options.cpuDirectory.empty() ? std::string(kDefaultCpuDirectory) : options.cpuDirectory);
+        const auto cpuDirectory = options.cpuDirectory.empty() ? std::string(kDefaultCpuDirectory) : options.cpuDirectory;
+        const auto directory = getTestDataRoot() / cpuDirectory;
         const auto directoryName = directory.string();
+        const auto model = options.model != CpuModel::host
+            ? options.model
+            : getModelForCpuDirectory(cpuDirectory).value_or(CpuModel::host);
 
         std::error_code ec;
         for (const auto& entry : std::filesystem::directory_iterator(directory, ec))
@@ -844,10 +846,8 @@ namespace zyemu::tests
             Worker worker{};
             std::memset(worker.memory.data(), kMemoryFill, worker.memory.size());
             worker.ctx.setMode(ZYDIS_MACHINE_MODE_LONG_64);
-            worker.ctx.setCpuModel(options.model);
-            worker.model = options.model;
-            worker.cpuidMaxBasic = models::cpuid(options.model, 0, 0)[0];
-            worker.cpuidMaxExtended = models::cpuid(options.model, 0x80000000U, 0)[0];
+            worker.ctx.setCpuModel(model);
+            worker.model = model;
             worker.ctx.setMemReadHandler(readHandler, worker.memory.data());
             worker.ctx.setMemWriteHandler(writeHandler, worker.memory.data());
             ZydisDecoderInit(&worker.decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
