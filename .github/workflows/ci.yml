@@ -25,6 +25,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Host CPU
+        run: |
+          Write-Host "CPU: $((Get-CimInstance Win32_Processor).Name)"
+          foreach ($isa in 'Avx', 'Avx2', 'Avx512F', 'Avx512BW', 'Avx512DQ', 'Avx512CD') {
+            Write-Host ("{0,-9} {1}" -f $isa, [System.Type]::GetType("System.Runtime.Intrinsics.X86.$isa").GetProperty('IsSupported').GetValue($null))
+          }
+
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -33,6 +40,7 @@ jobs:
         id: testdata
         run: |
           $info = Invoke-RestMethod "https://huggingface.co/api/datasets/$env:HF_DATASET/revision/main"
+          Write-Host "Test data: $env:HF_DATASET @ $($info.sha)"
           "sha=$($info.sha)" >> $env:GITHUB_OUTPUT
 
       - name: Cache test data
@@ -46,18 +54,60 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $ProgressPreference = 'SilentlyContinue'
-          $base = "https://huggingface.co/datasets/$env:HF_DATASET/resolve/${{ steps.testdata.outputs.sha }}"
+          $sha = '${{ steps.testdata.outputs.sha }}'
+          Write-Host "Cache miss, fetching $env:TESTDATA_CPU at $sha"
+          $base = "https://huggingface.co/datasets/$env:HF_DATASET/resolve/$sha"
           $work = Join-Path $env:RUNNER_TEMP hf
           $tools = Join-Path $work tools
           New-Item -ItemType Directory -Force $tools | Out-Null
+          $client = [System.Net.Http.HttpClient]::new()
+
+          function Save-Download([string]$path, [string]$out) {
+            $url = "$base/$path"
+            Write-Host "Downloading $url"
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $response = $client.GetAsync($url, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+            $response.EnsureSuccessStatusCode() | Out-Null
+            $total = $response.Content.Headers.ContentLength
+            $stream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+            $file = [System.IO.File]::Create($out)
+            try {
+              $buffer = [byte[]]::new(1MB)
+              $done = 0L
+              $next = 10
+              while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                $file.Write($buffer, 0, $read)
+                $done += $read
+                if ($total -ge 1MB) {
+                  $percent = [Math]::Floor($done * 10 / $total) * 10
+                  if ($percent -ge $next) {
+                    Write-Host ("  {0,3}%  {1:N1} / {2:N1} MB" -f $percent, ($done / 1MB), ($total / 1MB))
+                    $next = $percent + 10
+                  }
+                }
+              }
+            } finally {
+              $file.Dispose()
+              $stream.Dispose()
+              $response.Dispose()
+            }
+            $size = if ($done -ge 1MB) { "{0:N1} MB" -f ($done / 1MB) } else { "{0:N1} KB" -f ($done / 1KB) }
+            Write-Host ("{0}: {1} in {2:N1} s" -f $path, $size, $timer.Elapsed.TotalSeconds)
+          }
+
           foreach ($f in 'package.json', 'package-lock.json', 'to_raw.mjs') {
-            Invoke-WebRequest "$base/tools/$f" -OutFile (Join-Path $tools $f)
+            Save-Download "tools/$f" (Join-Path $tools $f)
           }
           $parquet = Join-Path $work "$env:TESTDATA_CPU.parquet"
-          Invoke-WebRequest "$base/data/$env:TESTDATA_CPU.parquet" -OutFile $parquet
+          Save-Download "data/$env:TESTDATA_CPU.parquet" $parquet
+
           npm ci --prefix $tools
-          node (Join-Path $tools to_raw.mjs) $parquet (Join-Path $env:ZYEMU_TESTDATA_DIR $env:TESTDATA_CPU)
+
+          $output = Join-Path $env:ZYEMU_TESTDATA_DIR $env:TESTDATA_CPU
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          node (Join-Path $tools to_raw.mjs) $parquet $output
+          $count = (Get-ChildItem $output -Filter *.txt).Count
+          Write-Host ("Converted to {0} files in {1:N1} s" -f $count, $timer.Elapsed.TotalSeconds)
 
       - name: Configure
         run: cmake -B build -A x64
