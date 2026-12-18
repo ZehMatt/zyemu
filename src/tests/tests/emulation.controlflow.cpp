@@ -240,6 +240,46 @@ namespace zyemu::tests
         ASSERT_EQ(stackValue, memory::kShellCodeBaseAddress + sizeof(kTestShellCode));
     }
 
+    TEST(EmulationTests, testCallMem)
+    {
+        constexpr std::uint8_t kTestShellCode[] = {
+            0xFF, 0x15, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00,
+        };
+        constexpr std::uint64_t kInstrLength = 6;
+        constexpr std::uint64_t kTarget = memory::kShellCodeBaseAddress + 0x20;
+
+        std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));
+
+        zyemu::Context ctx{};
+        ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
+        ctx.setMemReadHandler(memory::readHandler, nullptr);
+        ctx.setMemWriteHandler(memory::writeHandler, nullptr);
+
+        auto th1 = ctx.createThread();
+
+        ASSERT_EQ(ctx.setRegValue(th1, x86::rsp, memory::kStackBase), zyemu::StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(th1, x86::rip, memory::kShellCodeBaseAddress), zyemu::StatusCode::success);
+
+        auto status = ctx.step(th1);
+        ASSERT_EQ(status, zyemu::StatusCode::success);
+
+        std::uint64_t rip{};
+        ASSERT_EQ(ctx.getRegValue(th1, x86::rip, rip), zyemu::StatusCode::success);
+
+        ASSERT_EQ(rip, kTarget);
+
+        std::uint64_t regSp{};
+        ASSERT_EQ(ctx.getRegValue(th1, x86::rsp, regSp), zyemu::StatusCode::success);
+
+        ASSERT_EQ(regSp, memory::kStackBase - 0x08);
+
+        std::uint64_t stackValue{};
+        ASSERT_EQ(ctx.readMemValue(regSp, stackValue), zyemu::StatusCode::success);
+
+        ASSERT_EQ(stackValue, memory::kShellCodeBaseAddress + kInstrLength);
+    }
+
     TEST(EmulationTests, testRetImm16)
     {
         constexpr std::uint16_t kImm = 0x10;

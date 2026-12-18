@@ -801,6 +801,14 @@ namespace zyemu::codegen
             return targetAddr.getError();
         }
 
+        auto regTemp = allocateGpReg(state);
+        if (regTemp.hasError())
+        {
+            return regTemp.getError();
+        }
+
+        ar.mov(*regTemp, *targetAddr);
+
         // Push return address on stack
         const auto returnAddr = Imm{ instr.address + instr.decoded.length };
         auto pushStatus = pushToStack(state, returnAddr, 64);
@@ -810,13 +818,6 @@ namespace zyemu::codegen
         }
 
         // Update IP to target address
-        auto regTemp = allocateGpReg(state);
-        if (regTemp.hasError())
-        {
-            return regTemp.getError();
-        }
-
-        ar.mov(*regTemp, *targetAddr);
         ar.mov(x86::qword_ptr(baseReg, ctxIpInfo.offset), *regTemp);
 
         // Status.
