@@ -247,7 +247,7 @@ namespace zyemu
         {
             // Cap the size near page boundary.
             const auto pageOffset = (address + i) & 0xFFF;
-            const auto readSize = std::min<std::size_t>(optimalReadSize, 0x1000 - pageOffset);
+            const auto readSize = std::min<std::size_t>({ optimalReadSize, 0x1000 - pageOffset, instrData.data.size() - i });
 
             if (auto status = memory::readMemory(
                     state, tid, address + i, instrData.buffer().data() + i, readSize, MemoryProtection::execute);
@@ -311,8 +311,7 @@ namespace zyemu
             const auto length = cacheEntry->instrData.length;
 
             std::array<std::byte, 16> currentBytes;
-            if (auto status = memory::readMemory(
-                    state, tid, rip, currentBytes.data(), length, MemoryProtection::execute);
+            if (auto status = memory::readMemory(state, tid, rip, currentBytes.data(), length, MemoryProtection::execute);
                 status != StatusCode::success)
             {
                 return status;
