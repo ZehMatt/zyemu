@@ -36,15 +36,6 @@ namespace zyemu::models
 
     extern const CpuidTable kCpuidTables[kModelCount];
 
-    struct FlagSnapshot
-    {
-        bool valid{};
-        std::uint32_t count{};
-        std::uint64_t flagsIn{};
-        std::uint64_t valueBefore{};
-        std::uint64_t source{};
-    };
-
     bool isValidModel(CpuModel model);
 
     std::array<std::uint32_t, 4> cpuid(CpuModel model, std::uint32_t leaf, std::uint32_t subleaf);
@@ -63,10 +54,5 @@ namespace zyemu::models
         CpuModel model, const ZydisDecodedInstruction& instr, const ZydisDecodedOperand* operands, detail::FlagFixup& fixup);
 
     std::uint32_t getFixupFlagMask(const detail::FlagFixup& fixup);
-
-    FlagSnapshot captureFlags(detail::CPUState* state, const detail::ThreadContext& ctx, const detail::FlagFixup& fixup);
-
-    void applyFlags(
-        detail::CPUState* state, detail::ThreadContext& ctx, const detail::FlagFixup& fixup, const FlagSnapshot& snapshot);
 
 } // namespace zyemu::models

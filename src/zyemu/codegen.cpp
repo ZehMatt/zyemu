@@ -960,6 +960,15 @@ namespace zyemu::codegen
         // Generate instruction handler.
         GeneratorState state{};
         state.cpuModel = cpuModel;
+        if (cpuModel != CpuModel::host)
+        {
+            detail::FlagFixup fixup{};
+            if (models::buildFlagFixup(cpuModel, decoded->decoded, decoded->operands, fixup))
+            {
+                state.flagFixup = fixup;
+            }
+        }
+
         if (auto res = generateInstructionHandler(state, *decoded); res != StatusCode::success)
         {
             return res;
@@ -1011,15 +1020,6 @@ namespace zyemu::codegen
         entry.mnemonic = decoded->decoded.mnemonic;
         entry.func = reinterpret_cast<detail::CodeCacheFunc>(baseAddress);
         entry.instrData = instrData;
-
-        if (cpuModel != CpuModel::host)
-        {
-            detail::FlagFixup fixup{};
-            if (models::buildFlagFixup(cpuModel, decoded->decoded, decoded->operands, fixup))
-            {
-                entry.flagFixup = &cpuState->flagFixups.emplace_back(fixup);
-            }
-        }
 
         // Insert into the cache.
 #ifndef NEW_CACHE_LOOKUP

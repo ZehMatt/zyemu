@@ -5,6 +5,7 @@
 #include "registers.hpp"
 
 #include <Zydis/SharedTypes.h>
+#include <optional>
 #include <sfl/static_flat_map.hpp>
 #include <sfl/static_flat_set.hpp>
 #include <sfl/static_vector.hpp>
@@ -67,6 +68,8 @@ namespace zyemu::codegen
         std::array<Reg, ZYDIS_MAX_OPERAND_COUNT> memRegs{};
 
         sfl::static_vector<std::pair<Reg, Mem>, 2> memWrites{};
+
+        std::optional<detail::FlagFixup> flagFixup{};
     };
 
     enum class OperandKind

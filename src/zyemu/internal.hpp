@@ -155,6 +155,13 @@ namespace zyemu
             std::int64_t disp{};
         };
 
+        enum class DoubleShift16 : std::uint8_t
+        {
+            none,
+            intel,
+            amd,
+        };
+
         struct FlagFixup
         {
             ZydisMnemonic mnemonic{};
@@ -162,7 +169,7 @@ namespace zyemu
             std::uint8_t addressWidth{};
             bool hasCount{};
             bool countIsCl{};
-            bool wrapDoubleShift16{};
+            DoubleShift16 doubleShift16{};
             std::uint8_t countImm{};
             FixupOperand value{};
             FixupOperand source{};
@@ -176,7 +183,6 @@ namespace zyemu
             std::uint32_t size{};
             ZydisMnemonic mnemonic{};
             CodeCacheFunc func{};
-            const FlagFixup* flagFixup{};
             InstructionData instrData{};
         };
 
@@ -232,7 +238,6 @@ namespace zyemu
 
             sfl::small_vector<CacheRegion, 64> cacheRegions{};
             HashMap<std::uint64_t, CacheEntry> cacheEntries{};
-            sfl::segmented_vector<FlagFixup, 64> flagFixups{};
         };
 
     } // namespace detail

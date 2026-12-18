@@ -7,6 +7,7 @@
 #include "cpu.software.hpp"
 #include "thread.hpp"
 
+#include <algorithm>
 #include <array>
 #include <functional>
 
@@ -648,6 +649,492 @@ namespace zyemu::codegen
         return StatusCode::invalidOperation;
     }
 
+    struct FixupCapture
+    {
+        Reg value{};
+        Reg valueBefore{};
+        Reg source{};
+        Reg flagsIn{};
+        Reg count{};
+    };
+
+    static constexpr std::array<std::uint32_t, detail::kFixupFlagCount> kFixupFlagBits = { 0, 2, 4, 6, 7, 11 };
+    static constexpr std::size_t kFixupOF = 5;
+
+    static Result<Reg> allocateLegacyGpReg(GeneratorState& state)
+    {
+        for (const auto reg : { x86::rbx, x86::rsi, x86::rdi, x86::rbp, x86::rdx, x86::rcx, x86::rax })
+        {
+            if (std::ranges::contains(state.freeGpRegs, reg))
+            {
+                return allocateGpReg(state, reg);
+            }
+        }
+        return StatusCode::noFreeRegisters;
+    }
+
+    static void releaseGpReg(GeneratorState& state, Reg reg)
+    {
+        if (reg.isValid())
+        {
+            state.freeGpRegs.push_back(x86::changeRegSize(reg, 64));
+        }
+    }
+
+    static void emitZeroExtend(x86::Assembler& ar, Reg dst, const Operand& src, std::int32_t bitSize)
+    {
+        if (bitSize >= 64)
+        {
+            ar.emit(ZYDIS_MNEMONIC_MOV, dst, src);
+        }
+        else if (bitSize == 32)
+        {
+            ar.emit(ZYDIS_MNEMONIC_MOV, x86::changeRegSize(dst, 32), src);
+        }
+        else
+        {
+            ar.emit(ZYDIS_MNEMONIC_MOVZX, x86::changeRegSize(dst, 32), src);
+        }
+    }
+
+    static void emitTestBit(x86::Assembler& ar, Reg out8, Reg reg, std::uint32_t bit, std::int32_t bitSize)
+    {
+        if (bitSize == 8)
+        {
+            ar.test(reg, Imm(static_cast<std::int32_t>(static_cast<std::int8_t>(1U << bit))));
+            ar.emit(ZYDIS_MNEMONIC_SETNZ, out8);
+        }
+        else
+        {
+            ar.bt(reg, Imm(bit));
+            ar.emit(ZYDIS_MNEMONIC_SETB, out8);
+        }
+    }
+
+    static void emitInsertFlagBit(x86::Assembler& ar, Reg flags, Reg bit64, std::uint32_t flagBit)
+    {
+        const auto bit32 = x86::changeRegSize(bit64, 32);
+        ar.movzx(bit32, x86::changeRegSize(bit64, 8));
+        if (flagBit != 0)
+        {
+            ar.shl(bit32, Imm(flagBit));
+        }
+        ar.and_(flags, Imm(static_cast<std::int32_t>(~(1U << flagBit))));
+        ar.or_(flags, bit64);
+    }
+
+    static Operand getFixupOperand(
+        GeneratorState& state, const detail::FixupOperand& op, const Instruction& newInstr, std::size_t index)
+    {
+        if (!op.isMemory && op.reg != ZYDIS_REGISTER_NONE)
+        {
+            return getRemappedReg(state, Reg{ op.reg });
+        }
+        return newInstr.operands[index];
+    }
+
+    static StatusCode emitFixupCapture(
+        GeneratorState& state, const detail::FlagFixup& fixup, const Instruction& newInstr, FixupCapture& capture)
+    {
+        using detail::FlagFormula;
+
+        auto& ar = state.assembler;
+
+        const auto value = getFixupOperand(state, fixup.value, newInstr, 0);
+        if (!std::holds_alternative<Reg>(value))
+        {
+            return StatusCode::invalidInstruction;
+        }
+        capture.value = std::get<Reg>(value);
+
+        const bool asIfOne = std::ranges::contains(fixup.formulas, FlagFormula::asIfOne);
+
+        if (fixup.countIsCl)
+        {
+            auto reg = allocateGpReg(state);
+            if (reg.hasError())
+            {
+                return reg.getError();
+            }
+            capture.count = x86::changeRegSize(*reg, 32);
+            ar.movzx(capture.count, getRemappedReg(state, x86::cl));
+            ar.and_(capture.count, Imm(fixup.size == 64 ? 0x3F : 0x1F));
+        }
+
+        if (asIfOne)
+        {
+            auto reg = capture.value.isGp8Hi() ? allocateLegacyGpReg(state) : allocateGpReg(state);
+            if (reg.hasError())
+            {
+                return reg.getError();
+            }
+            capture.valueBefore = *reg;
+            emitZeroExtend(ar, capture.valueBefore, capture.value, fixup.size);
+        }
+
+        if (std::ranges::contains(fixup.formulas, FlagFormula::bitScanPF)
+            || (asIfOne && fixup.mnemonic == ZYDIS_MNEMONIC_SHRD))
+        {
+            const auto source = getFixupOperand(state, fixup.source, newInstr, 1);
+            const bool sourceIsHigh = std::holds_alternative<Reg>(source) && std::get<Reg>(source).isGp8Hi();
+            auto reg = sourceIsHigh ? allocateLegacyGpReg(state) : allocateGpReg(state);
+            if (reg.hasError())
+            {
+                return reg.getError();
+            }
+            capture.source = *reg;
+            emitZeroExtend(ar, capture.source, source, fixup.size);
+        }
+
+        if (std::ranges::contains(fixup.formulas, FlagFormula::keep) || (asIfOne && fixup.mnemonic == ZYDIS_MNEMONIC_RCR))
+        {
+            auto reg = allocateGpReg(state);
+            if (reg.hasError())
+            {
+                return reg.getError();
+            }
+            capture.flagsIn = *reg;
+            const auto ctxFlagsInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RFLAGS);
+            ar.mov(capture.flagsIn, x86::qword_ptr(state.regCtx, ctxFlagsInfo.offset));
+        }
+
+        return StatusCode::success;
+    }
+
+    static StatusCode emitDoubleShift16(
+        GeneratorState& state, const DecodedInstruction& instr, const detail::FlagFixup& fixup, const Instruction& newInstr)
+    {
+        auto& ar = state.assembler;
+
+        if (newInstr.operands.size() != 3 || !std::holds_alternative<Reg>(newInstr.operands[0])
+            || !std::holds_alternative<Reg>(newInstr.operands[1]))
+        {
+            loadReadFlags(state, instr);
+            ar.emit(newInstr);
+            return StatusCode::success;
+        }
+
+        const bool isIntel = fixup.doubleShift16 == detail::DoubleShift16::intel;
+        const auto dst = std::get<Reg>(newInstr.operands[0]);
+        const auto src = std::get<Reg>(newInstr.operands[1]);
+
+        if (!fixup.countIsCl)
+        {
+            const auto count = fixup.countImm & 0x1FU;
+            if (count <= 16)
+            {
+                loadReadFlags(state, instr);
+                ar.emit(newInstr);
+                return StatusCode::success;
+            }
+
+            const auto reducedCount = Imm(count - 16);
+            if (isIntel)
+            {
+                auto reg = allocateGpReg(state);
+                if (reg.hasError())
+                {
+                    return reg.getError();
+                }
+                const auto temp = x86::changeRegSize(*reg, 16);
+                ar.mov(temp, src);
+                loadReadFlags(state, instr);
+                ar.emit(fixup.mnemonic, temp, dst, reducedCount);
+                ar.mov(dst, temp);
+                releaseGpReg(state, *reg);
+            }
+            else
+            {
+                loadReadFlags(state, instr);
+                ar.emit(fixup.mnemonic, dst, src, reducedCount);
+            }
+            return StatusCode::success;
+        }
+
+        const auto regCount = getRemappedReg(state, x86::cl);
+        const auto regCount64 = getRemappedReg(state, x86::rcx);
+
+        auto regSaved = allocateGpReg(state);
+        if (regSaved.hasError())
+        {
+            return regSaved.getError();
+        }
+        auto regSrc = allocateGpReg(state);
+        if (regSrc.hasError())
+        {
+            return regSrc.getError();
+        }
+        auto regDst = allocateGpReg(state);
+        if (regDst.hasError())
+        {
+            return regDst.getError();
+        }
+
+        const auto srcTemp = x86::changeRegSize(*regSrc, 16);
+        const auto dstTemp = x86::changeRegSize(*regDst, 16);
+        const auto lblNative = ar.createLabel();
+        const auto lblDone = ar.createLabel();
+
+        ar.test(regCount, Imm(0x10));
+        ar.jz(lblNative);
+        ar.test(regCount, Imm(0x0F));
+        ar.jz(lblNative);
+
+        ar.mov(*regSaved, regCount64);
+        ar.mov(srcTemp, src);
+        ar.mov(dstTemp, dst);
+        ar.sub(regCount, Imm(16));
+        loadReadFlags(state, instr);
+        if (isIntel)
+        {
+            ar.emit(fixup.mnemonic, srcTemp, dstTemp, regCount);
+        }
+        else
+        {
+            ar.emit(fixup.mnemonic, dstTemp, srcTemp, regCount);
+        }
+        ar.mov(regCount64, *regSaved);
+        ar.mov(dst, isIntel ? srcTemp : dstTemp);
+        ar.jmp(lblDone);
+
+        ar.bind(lblNative);
+        loadReadFlags(state, instr);
+        ar.emit(newInstr);
+
+        ar.bind(lblDone);
+
+        releaseGpReg(state, *regSaved);
+        releaseGpReg(state, *regSrc);
+        releaseGpReg(state, *regDst);
+
+        return StatusCode::success;
+    }
+
+    static void emitAsIfOne(
+        x86::Assembler& ar, const detail::FlagFixup& fixup, const FixupCapture& capture, Reg a8, Reg b8, std::uint32_t msb)
+    {
+        const auto before = capture.valueBefore;
+        switch (fixup.mnemonic)
+        {
+            case ZYDIS_MNEMONIC_SHL:
+            case ZYDIS_MNEMONIC_ROL:
+            case ZYDIS_MNEMONIC_RCL:
+            case ZYDIS_MNEMONIC_SHLD:
+                emitTestBit(ar, a8, before, msb, 64);
+                emitTestBit(ar, b8, before, msb - 1, 64);
+                ar.xor_(a8, b8);
+                break;
+            case ZYDIS_MNEMONIC_SHR:
+                emitTestBit(ar, a8, before, msb, 64);
+                break;
+            case ZYDIS_MNEMONIC_ROR:
+                emitTestBit(ar, a8, before, msb, 64);
+                emitTestBit(ar, b8, before, 0, 64);
+                ar.xor_(a8, b8);
+                break;
+            case ZYDIS_MNEMONIC_RCR:
+                emitTestBit(ar, a8, before, msb, 64);
+                emitTestBit(ar, b8, capture.flagsIn, 0, 64);
+                ar.xor_(a8, b8);
+                break;
+            case ZYDIS_MNEMONIC_SHRD:
+                emitTestBit(ar, a8, before, msb, 64);
+                emitTestBit(ar, b8, capture.source, 0, 64);
+                ar.xor_(a8, b8);
+                break;
+            default:
+                ar.xor_(a8, a8);
+                break;
+        }
+    }
+
+    static void emitLastStep(
+        x86::Assembler& ar, const detail::FlagFixup& fixup, const FixupCapture& capture, Reg flags, Reg a8, Reg b8,
+        std::uint32_t msb)
+    {
+        switch (fixup.mnemonic)
+        {
+            case ZYDIS_MNEMONIC_SHL:
+            case ZYDIS_MNEMONIC_ROL:
+            case ZYDIS_MNEMONIC_RCL:
+            case ZYDIS_MNEMONIC_SHLD:
+                emitTestBit(ar, a8, capture.value, msb, fixup.size);
+                emitTestBit(ar, b8, flags, 0, 64);
+                ar.xor_(a8, b8);
+                break;
+            case ZYDIS_MNEMONIC_ROR:
+            case ZYDIS_MNEMONIC_RCR:
+            case ZYDIS_MNEMONIC_SHRD:
+                emitTestBit(ar, a8, capture.value, msb, fixup.size);
+                emitTestBit(ar, b8, capture.value, msb - 1, fixup.size);
+                ar.xor_(a8, b8);
+                break;
+            default:
+                ar.xor_(a8, a8);
+                break;
+        }
+    }
+
+    static StatusCode emitFixupFlags(GeneratorState& state, const detail::FlagFixup& fixup, const FixupCapture& capture)
+    {
+        using detail::FlagFormula;
+
+        auto& ar = state.assembler;
+
+        const auto immCount = fixup.countImm & (fixup.size == 64 ? 0x3FU : 0x1FU);
+        if (fixup.hasCount && !fixup.countIsCl && immCount == 0)
+        {
+            return StatusCode::success;
+        }
+
+        auto regFlags = allocateGpReg(state);
+        if (regFlags.hasError())
+        {
+            return regFlags.getError();
+        }
+        auto regA = allocateGpReg(state);
+        if (regA.hasError())
+        {
+            return regA.getError();
+        }
+        auto regB = allocateGpReg(state);
+        if (regB.hasError())
+        {
+            return regB.getError();
+        }
+
+        const auto flags = *regFlags;
+        const auto a8 = x86::changeRegSize(*regA, 8);
+        const auto b8 = x86::changeRegSize(*regB, 8);
+        const auto value = capture.value;
+        const auto msb = static_cast<std::uint32_t>(fixup.size - 1);
+        const auto ctxFlagsInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RFLAGS);
+        const auto flagsMem = x86::qword_ptr(state.regCtx, ctxFlagsInfo.offset);
+        const auto lblDone = ar.createLabel();
+
+        if (fixup.countIsCl)
+        {
+            ar.test(capture.count, capture.count);
+            ar.jz(lblDone);
+        }
+
+        ar.mov(flags, flagsMem);
+
+        for (const auto index : { kFixupOF, std::size_t{ 0 }, std::size_t{ 1 }, std::size_t{ 2 }, std::size_t{ 3 }, std::size_t{ 4 } })
+        {
+            const auto formula = fixup.formulas[index];
+            if (formula == FlagFormula::native)
+            {
+                continue;
+            }
+
+            Label lblSkip{};
+            if (index == kFixupOF && fixup.hasCount)
+            {
+                if (!fixup.countIsCl)
+                {
+                    if (immCount < 2)
+                    {
+                        continue;
+                    }
+                }
+                else
+                {
+                    lblSkip = ar.createLabel();
+                    ar.emit(ZYDIS_MNEMONIC_CMP, capture.count, Imm(2));
+                    ar.jb(lblSkip);
+                }
+            }
+
+            const auto flagBit = kFixupFlagBits[index];
+            switch (formula)
+            {
+                case FlagFormula::zero:
+                    ar.and_(flags, Imm(static_cast<std::int32_t>(~(1U << flagBit))));
+                    break;
+                case FlagFormula::one:
+                    ar.or_(flags, Imm(static_cast<std::int32_t>(1U << flagBit)));
+                    break;
+                case FlagFormula::keep:
+                    emitTestBit(ar, a8, capture.flagsIn, flagBit, 64);
+                    emitInsertFlagBit(ar, flags, *regA, flagBit);
+                    break;
+                case FlagFormula::resultZF:
+                    ar.test(value, value);
+                    ar.emit(ZYDIS_MNEMONIC_SETZ, a8);
+                    emitInsertFlagBit(ar, flags, *regA, flagBit);
+                    break;
+                case FlagFormula::resultSF:
+                    ar.test(value, value);
+                    ar.emit(ZYDIS_MNEMONIC_SETS, a8);
+                    emitInsertFlagBit(ar, flags, *regA, flagBit);
+                    break;
+                case FlagFormula::resultPF:
+                    ar.test(value, value);
+                    ar.emit(ZYDIS_MNEMONIC_SETP, a8);
+                    emitInsertFlagBit(ar, flags, *regA, flagBit);
+                    break;
+                case FlagFormula::bitScanPF:
+                    ar.test(capture.source, capture.source);
+                    ar.emit(ZYDIS_MNEMONIC_SETZ, a8);
+                    ar.test(value, value);
+                    ar.emit(ZYDIS_MNEMONIC_SETP, b8);
+                    ar.or_(a8, b8);
+                    emitInsertFlagBit(ar, flags, *regA, flagBit);
+                    break;
+                case FlagFormula::asIfOne:
+                    emitAsIfOne(ar, fixup, capture, a8, b8, msb);
+                    emitInsertFlagBit(ar, flags, *regA, flagBit);
+                    break;
+                case FlagFormula::lastStep:
+                    emitLastStep(ar, fixup, capture, flags, a8, b8, msb);
+                    emitInsertFlagBit(ar, flags, *regA, flagBit);
+                    break;
+                default:
+                    break;
+            }
+
+            if (lblSkip.isValid())
+            {
+                ar.bind(lblSkip);
+            }
+        }
+
+        if (fixup.doubleShift16 == detail::DoubleShift16::amd)
+        {
+            std::int32_t clearMask = 1 << kFixupFlagBits[0];
+            if (fixup.mnemonic == ZYDIS_MNEMONIC_SHLD)
+            {
+                clearMask |= 1 << kFixupFlagBits[kFixupOF];
+            }
+
+            if (!fixup.countIsCl)
+            {
+                if (immCount > 16)
+                {
+                    ar.and_(flags, Imm(~clearMask));
+                }
+            }
+            else
+            {
+                const auto lblSkipWrap = ar.createLabel();
+                ar.emit(ZYDIS_MNEMONIC_CMP, capture.count, Imm(16));
+                ar.emit(ZYDIS_MNEMONIC_JBE, lblSkipWrap);
+                ar.and_(flags, Imm(~clearMask));
+                ar.bind(lblSkipWrap);
+            }
+        }
+
+        ar.mov(flagsMem, flags);
+        ar.bind(lblDone);
+
+        releaseGpReg(state, *regFlags);
+        releaseGpReg(state, *regA);
+        releaseGpReg(state, *regB);
+
+        return StatusCode::success;
+    }
+
     static StatusCode generateHandlerGeneric(GeneratorState& state, const DecodedInstruction& instr)
     {
         auto& ar = state.assembler;
@@ -676,6 +1163,9 @@ namespace zyemu::codegen
             regMxcsrTemp = *reg;
             lblSimdError = ar.createLabel();
         }
+
+        const auto* fixup = state.flagFixup ? &*state.flagFixup : nullptr;
+        FixupCapture capture{};
 
         // Handle the instruction
         {
@@ -730,9 +1220,27 @@ namespace zyemu::codegen
                 emitMxcsrLoadGuest(state);
             }
 
-            loadReadFlags(state, instr);
+            if (fixup != nullptr)
+            {
+                if (auto status = emitFixupCapture(state, *fixup, newInstr, capture); status != StatusCode::success)
+                {
+                    return status;
+                }
+            }
 
-            ar.emit(newInstr);
+            if (fixup != nullptr && fixup->doubleShift16 != detail::DoubleShift16::none)
+            {
+                if (auto status = emitDoubleShift16(state, instr, *fixup, newInstr); status != StatusCode::success)
+                {
+                    return status;
+                }
+            }
+            else
+            {
+                loadReadFlags(state, instr);
+
+                ar.emit(newInstr);
+            }
 
             if (tracksMxcsr)
             {
@@ -747,6 +1255,19 @@ namespace zyemu::codegen
 
         // Synchronize flags output.
         storeModifiedFlags(state, instr);
+
+        if (fixup != nullptr)
+        {
+            if (auto status = emitFixupFlags(state, *fixup, capture); status != StatusCode::success)
+            {
+                return status;
+            }
+
+            releaseGpReg(state, capture.count);
+            releaseGpReg(state, capture.valueBefore);
+            releaseGpReg(state, capture.source);
+            releaseGpReg(state, capture.flagsIn);
+        }
 
         if (tracksX87Pointers)
         {

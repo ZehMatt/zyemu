@@ -1,11 +1,9 @@
 #include "cpu.models.hpp"
 
-#include "cpu.memory.hpp"
 #include "platform.hpp"
 #include "thread.hpp"
 
 #include <algorithm>
-#include <bit>
 #include <cstring>
 
 namespace zyemu::models
@@ -964,152 +962,12 @@ namespace zyemu::models
             return nullptr;
         }
 
-        std::uint64_t sizeMask(std::uint8_t size)
-        {
-            return size >= 64 ? ~std::uint64_t{} : (std::uint64_t{ 1 } << size) - 1;
-        }
-
         std::uint64_t readGpr(const ThreadContext& ctx, ZydisRegister reg)
         {
             const auto info = getContextRegInfo(ctx.cpuState->mode, reg);
             std::uint64_t value{};
             std::memcpy(&value, reinterpret_cast<const std::byte*>(&ctx) + info.offset, info.bitSize / 8);
             return value;
-        }
-
-        std::uint64_t getOperandAddress(const ThreadContext& ctx, const FixupOperand& op, std::uint8_t addressWidth)
-        {
-            auto address = static_cast<std::uint64_t>(op.disp);
-            if (op.base != ZYDIS_REGISTER_NONE)
-            {
-                address += readGpr(ctx, op.base);
-            }
-            if (op.index != ZYDIS_REGISTER_NONE)
-            {
-                address += readGpr(ctx, op.index) * op.scale;
-            }
-            return address & sizeMask(addressWidth);
-        }
-
-        bool readOperand(
-            CPUState* state, const ThreadContext& ctx, const FixupOperand& op, std::uint8_t size, std::uint8_t addressWidth,
-            std::uint64_t& value)
-        {
-            value = 0;
-            if (op.isMemory)
-            {
-                const auto address = getOperandAddress(ctx, op, addressWidth);
-                return memory::readMemory(state, ctx.tid, address, &value, size / 8, MemoryProtection::none)
-                    == StatusCode::success;
-            }
-
-            if (op.reg != ZYDIS_REGISTER_NONE)
-            {
-                value = readGpr(ctx, op.reg) & sizeMask(size);
-            }
-            return true;
-        }
-
-        std::uint64_t bitOf(std::uint64_t value, std::uint32_t bit)
-        {
-            return (value >> bit) & 1U;
-        }
-
-        std::uint64_t parity(std::uint64_t value)
-        {
-            return (std::popcount(static_cast<std::uint8_t>(value)) & 1) == 0 ? 1 : 0;
-        }
-
-        std::uint64_t evalAsIfOne(const FlagFixup& fixup, const FlagSnapshot& snapshot, std::uint32_t msb)
-        {
-            const auto o = snapshot.valueBefore;
-            switch (fixup.mnemonic)
-            {
-                case ZYDIS_MNEMONIC_SHL:
-                case ZYDIS_MNEMONIC_ROL:
-                case ZYDIS_MNEMONIC_RCL:
-                case ZYDIS_MNEMONIC_SHLD:
-                    return bitOf(o, msb) ^ bitOf(o, msb - 1);
-                case ZYDIS_MNEMONIC_SHR:
-                    return bitOf(o, msb);
-                case ZYDIS_MNEMONIC_ROR:
-                    return bitOf(o, msb) ^ bitOf(o, 0);
-                case ZYDIS_MNEMONIC_RCR:
-                    return bitOf(o, msb) ^ bitOf(snapshot.flagsIn, 0);
-                case ZYDIS_MNEMONIC_SHRD:
-                    return bitOf(o, msb) ^ bitOf(snapshot.source, 0);
-                default:
-                    break;
-            }
-            return 0;
-        }
-
-        std::uint64_t evalLastStep(const FlagFixup& fixup, std::uint64_t result, std::uint64_t flagsOut, std::uint32_t msb)
-        {
-            switch (fixup.mnemonic)
-            {
-                case ZYDIS_MNEMONIC_SHL:
-                case ZYDIS_MNEMONIC_ROL:
-                case ZYDIS_MNEMONIC_RCL:
-                case ZYDIS_MNEMONIC_SHLD:
-                    return bitOf(result, msb) ^ bitOf(flagsOut, 0);
-                case ZYDIS_MNEMONIC_ROR:
-                case ZYDIS_MNEMONIC_RCR:
-                case ZYDIS_MNEMONIC_SHRD:
-                    return bitOf(result, msb) ^ bitOf(result, msb - 1);
-                default:
-                    break;
-            }
-            return 0;
-        }
-
-        void writeOperand(
-            CPUState* state, ThreadContext& ctx, const FixupOperand& op, std::uint8_t size, std::uint8_t addressWidth,
-            std::uint64_t value)
-        {
-            if (op.isMemory)
-            {
-                const auto address = getOperandAddress(ctx, op, addressWidth);
-                memory::writeMemory(state, ctx.tid, address, &value, size / 8, MemoryProtection::none);
-                return;
-            }
-
-            const auto info = getContextRegInfo(ctx.cpuState->mode, op.reg);
-            std::memcpy(reinterpret_cast<std::byte*>(&ctx) + info.offset, &value, size / 8);
-        }
-
-        void applyWrappedDoubleShift16(
-            CPUState* state, ThreadContext& ctx, const FlagFixup& fixup, const FlagSnapshot& snapshot)
-        {
-            const auto count = snapshot.count & 15U;
-            const auto dst = snapshot.valueBefore & 0xFFFF;
-            const auto src = snapshot.source & 0xFFFF;
-
-            std::uint64_t result{};
-            std::uint64_t overflow{};
-            if (fixup.mnemonic == ZYDIS_MNEMONIC_SHLD)
-            {
-                result = ((dst << count) | (src >> (16 - count))) & 0xFFFF;
-            }
-            else
-            {
-                result = ((dst >> count) | (src << (16 - count))) & 0xFFFF;
-                overflow = bitOf(result, 15) ^ bitOf(result, 14);
-            }
-
-            writeOperand(state, ctx, fixup.value, fixup.size, fixup.addressWidth, result);
-
-            const std::array<std::uint64_t, kFixupFlagCount> values = {
-                0, parity(result), 1, result == 0 ? 1U : 0U, bitOf(result, 15), overflow,
-            };
-
-            auto flags = ctx.flags;
-            for (std::size_t i = 0; i < kFixupFlagCount; ++i)
-            {
-                const auto flagBit = kFlagBits[i];
-                flags = (flags & ~(std::uint64_t{ 1 } << flagBit)) | (values[i] << flagBit);
-            }
-            ctx.flags = flags;
         }
 
     } // namespace
@@ -1285,9 +1143,9 @@ namespace zyemu::models
         const bool isAmd = model == CpuModel::amdZen1 || model == CpuModel::amdZen4;
         static_assert(static_cast<std::size_t>(CpuModel::amdZen4) == kModelCount);
         const bool isDoubleShift = instr.mnemonic == ZYDIS_MNEMONIC_SHLD || instr.mnemonic == ZYDIS_MNEMONIC_SHRD;
-        if (isAmd && isDoubleShift && layout.fixup.size == 16)
+        if (isDoubleShift && layout.fixup.size == 16)
         {
-            layout.fixup.wrapDoubleShift16 = true;
+            layout.fixup.doubleShift16 = isAmd ? DoubleShift16::amd : DoubleShift16::intel;
             any = true;
         }
 
@@ -1311,113 +1169,6 @@ namespace zyemu::models
             }
         }
         return mask;
-    }
-
-    FlagSnapshot captureFlags(CPUState* state, const ThreadContext& ctx, const FlagFixup& fixup)
-    {
-        FlagSnapshot snapshot{};
-        snapshot.flagsIn = ctx.flags;
-
-        if (fixup.hasCount)
-        {
-            const auto rawCount = fixup.countIsCl ? static_cast<std::uint32_t>(readGpr(ctx, ZYDIS_REGISTER_CL))
-                                                  : fixup.countImm;
-            snapshot.count = rawCount & (fixup.size == 64 ? 0x3FU : 0x1FU);
-        }
-
-        if (!readOperand(state, ctx, fixup.value, fixup.size, fixup.addressWidth, snapshot.valueBefore))
-        {
-            return snapshot;
-        }
-
-        if (!readOperand(state, ctx, fixup.source, fixup.size, fixup.addressWidth, snapshot.source))
-        {
-            return snapshot;
-        }
-
-        snapshot.valid = true;
-        return snapshot;
-    }
-
-    void applyFlags(CPUState* state, ThreadContext& ctx, const FlagFixup& fixup, const FlagSnapshot& snapshot)
-    {
-        if (!snapshot.valid || (fixup.hasCount && snapshot.count == 0))
-        {
-            return;
-        }
-
-        std::uint64_t result{};
-        if (!readOperand(state, ctx, fixup.value, fixup.size, fixup.addressWidth, result))
-        {
-            return;
-        }
-
-        const auto mask = sizeMask(fixup.size);
-        result &= mask;
-
-        const auto msb = static_cast<std::uint32_t>(fixup.size - 1);
-
-        if (fixup.wrapDoubleShift16 && snapshot.count > 16)
-        {
-            applyWrappedDoubleShift16(state, ctx, fixup, snapshot);
-            return;
-        }
-
-        const auto flagsOut = ctx.flags;
-        auto flags = flagsOut;
-
-        for (std::size_t i = 0; i < kFixupFlagCount; ++i)
-        {
-            const auto formula = fixup.formulas[i];
-            if (formula == FlagFormula::native)
-            {
-                continue;
-            }
-
-            if (i == fOF && fixup.hasCount && snapshot.count < 2)
-            {
-                continue;
-            }
-
-            const auto flagBit = kFlagBits[i];
-            std::uint64_t value{};
-            switch (formula)
-            {
-                case FlagFormula::keep:
-                    value = bitOf(snapshot.flagsIn, flagBit);
-                    break;
-                case FlagFormula::zero:
-                    value = 0;
-                    break;
-                case FlagFormula::one:
-                    value = 1;
-                    break;
-                case FlagFormula::resultZF:
-                    value = result == 0 ? 1 : 0;
-                    break;
-                case FlagFormula::resultSF:
-                    value = bitOf(result, msb);
-                    break;
-                case FlagFormula::resultPF:
-                    value = parity(result);
-                    break;
-                case FlagFormula::bitScanPF:
-                    value = (snapshot.source & mask) == 0 ? 1 : parity(result);
-                    break;
-                case FlagFormula::asIfOne:
-                    value = evalAsIfOne(fixup, snapshot, msb);
-                    break;
-                case FlagFormula::lastStep:
-                    value = evalLastStep(fixup, result, flagsOut, msb);
-                    break;
-                default:
-                    continue;
-            }
-
-            flags = (flags & ~(std::uint64_t{ 1 } << flagBit)) | (value << flagBit);
-        }
-
-        ctx.flags = flags;
     }
 
 } // namespace zyemu::models
