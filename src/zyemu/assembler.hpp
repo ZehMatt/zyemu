@@ -187,6 +187,16 @@ namespace zyemu::x86
             return emit(ZYDIS_MNEMONIC_VMOVUPS, dst, src);
         }
 
+        Assembler& vmovups(const Reg& dst, const Reg& mask, const Mem& src)
+        {
+            return emit(ZYDIS_MNEMONIC_VMOVUPS, dst, mask, src);
+        }
+
+        Assembler& vmovups(const Mem& dst, const Reg& mask, const Reg& src)
+        {
+            return emit(ZYDIS_MNEMONIC_VMOVUPS, dst, mask, src);
+        }
+
         template<typename Op0, typename Op1> Assembler& sub(const Op0& dst, const Op1& src)
         {
             return emit(ZYDIS_MNEMONIC_SUB, dst, src);

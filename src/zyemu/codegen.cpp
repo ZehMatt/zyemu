@@ -550,9 +550,13 @@ namespace zyemu::codegen
                 {
                     ar.movups(x86::ptr(regBitSize, frameReg, savedOffset), reg);
                 }
-                else if (reg.isYmm() || reg.isZmm())
+                else if (reg.isYmm())
                 {
                     ar.vmovups(x86::ptr(regBitSize, frameReg, savedOffset), reg);
+                }
+                else if (reg.isZmm())
+                {
+                    ar.vmovups(x86::ptr(regBitSize, frameReg, savedOffset), x86::k0, reg);
                 }
                 savedOffset += regBitSize / 8;
             }
@@ -584,9 +588,13 @@ namespace zyemu::codegen
                 {
                     ar.movups(remappedReg, x86::ptr(ctxRegInfo.bitSize, baseReg, ctxRegInfo.offset));
                 }
-                else if (remappedReg.isYmm() || remappedReg.isZmm())
+                else if (remappedReg.isYmm())
                 {
                     ar.vmovups(remappedReg, x86::ptr(ctxRegInfo.bitSize, baseReg, ctxRegInfo.offset));
+                }
+                else if (remappedReg.isZmm())
+                {
+                    ar.vmovups(remappedReg, x86::k0, x86::ptr(ctxRegInfo.bitSize, baseReg, ctxRegInfo.offset));
                 }
             }
             else if (regIn.isMmx())
@@ -636,9 +644,13 @@ namespace zyemu::codegen
                     {
                         ar.movups(x86::ptr(ctxRegInfo.bitSize, baseReg, ctxRegInfo.offset), remappedReg);
                     }
-                    else if (remappedReg.isYmm() || remappedReg.isZmm())
+                    else if (remappedReg.isYmm())
                     {
                         ar.vmovups(x86::ptr(ctxRegInfo.bitSize, baseReg, ctxRegInfo.offset), remappedReg);
+                    }
+                    else if (remappedReg.isZmm())
+                    {
+                        ar.vmovups(x86::ptr(ctxRegInfo.bitSize, baseReg, ctxRegInfo.offset), x86::k0, remappedReg);
                     }
                 }
                 else if (regOut.isMmx())
@@ -686,9 +698,13 @@ namespace zyemu::codegen
                 {
                     ar.movups(reg, x86::ptr(regBitSize, frameReg, savedOffset));
                 }
-                else if (reg.isYmm() || reg.isZmm())
+                else if (reg.isYmm())
                 {
                     ar.vmovups(reg, x86::ptr(regBitSize, frameReg, savedOffset));
+                }
+                else if (reg.isZmm())
+                {
+                    ar.vmovups(reg, x86::k0, x86::ptr(regBitSize, frameReg, savedOffset));
                 }
                 savedOffset += regBitSize / 8;
             }

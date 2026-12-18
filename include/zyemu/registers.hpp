@@ -336,6 +336,15 @@ namespace zyemu
         static constexpr Reg zmm30{ ZYDIS_REGISTER_ZMM30 };
         static constexpr Reg zmm31{ ZYDIS_REGISTER_ZMM31 };
 
+        static constexpr Reg k0{ ZYDIS_REGISTER_K0 };
+        static constexpr Reg k1{ ZYDIS_REGISTER_K1 };
+        static constexpr Reg k2{ ZYDIS_REGISTER_K2 };
+        static constexpr Reg k3{ ZYDIS_REGISTER_K3 };
+        static constexpr Reg k4{ ZYDIS_REGISTER_K4 };
+        static constexpr Reg k5{ ZYDIS_REGISTER_K5 };
+        static constexpr Reg k6{ ZYDIS_REGISTER_K6 };
+        static constexpr Reg k7{ ZYDIS_REGISTER_K7 };
+
         // Flags
         static constexpr Reg flags{ ZYDIS_REGISTER_FLAGS };
         static constexpr Reg eflags{ ZYDIS_REGISTER_EFLAGS };
