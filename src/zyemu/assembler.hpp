@@ -450,6 +450,11 @@ namespace zyemu::x86
         const ZydisRegisterClass regClass = ZydisRegisterGetClass(reg);
         std::int32_t regId = ZydisRegisterGetId(reg);
 
+        if (regClass == ZYDIS_REGCLASS_GPR8 && regId >= 4)
+        {
+            regId -= 4;
+        }
+
         switch (regClass)
         {
             case ZYDIS_REGCLASS_GPR8:
