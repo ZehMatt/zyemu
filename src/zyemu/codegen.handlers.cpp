@@ -18,8 +18,70 @@ namespace zyemu::codegen
     private:
         GeneratorState& state;
         sfl::static_vector<Reg, 8> savedRegs;
+        sfl::static_vector<Reg, 32> savedSimdRegs;
+        std::int32_t simdAreaSize{};
         bool savedRax{};
         bool padded{};
+
+        void saveSimdForCall()
+        {
+            auto& ar = state.assembler;
+
+            for (const auto reg : state.usedSimdRegs)
+            {
+                if (reg.isXmm() && !std::ranges::contains(kVolatileXmmRegs, reg))
+                    continue;
+
+                savedSimdRegs.push_back(reg);
+                simdAreaSize += ZydisRegisterGetWidth(state.mode, reg) / 8;
+            }
+
+            if (savedSimdRegs.empty())
+                return;
+
+            ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, -simdAreaSize));
+
+            std::int32_t offset = 0;
+            for (const auto reg : savedSimdRegs)
+            {
+                const auto bitSize = ZydisRegisterGetWidth(state.mode, reg);
+                const auto mem = x86::ptr(bitSize, x86::rsp, offset);
+                if (reg.isXmm())
+                    ar.movups(mem, reg);
+                else if (reg.isYmm())
+                    ar.vmovups(mem, reg);
+                else
+                    ar.vmovups(mem, x86::k0, reg);
+                offset += bitSize / 8;
+            }
+        }
+
+        void restoreSimd()
+        {
+            if (savedSimdRegs.empty())
+                return;
+
+            auto& ar = state.assembler;
+
+            std::int32_t offset = 0;
+            for (const auto reg : savedSimdRegs)
+            {
+                const auto bitSize = ZydisRegisterGetWidth(state.mode, reg);
+                const auto mem = x86::ptr(bitSize, x86::rsp, offset);
+                if (reg.isXmm())
+                    ar.movups(reg, mem);
+                else if (reg.isYmm())
+                    ar.vmovups(reg, mem);
+                else
+                    ar.vmovups(reg, x86::k0, mem);
+                offset += bitSize / 8;
+            }
+
+            ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, simdAreaSize));
+
+            savedSimdRegs.clear();
+            simdAreaSize = 0;
+        }
 
     public:
         explicit CallSaveRestore(GeneratorState& state)
@@ -63,10 +125,14 @@ namespace zyemu::codegen
                 state.assembler.lea(x86::rsp, x86::qword_ptr(x86::rsp, -8));
                 padded = true;
             }
+
+            saveSimdForCall();
         }
 
         void restore()
         {
+            restoreSimd();
+
             if (padded)
             {
                 state.assembler.lea(x86::rsp, x86::qword_ptr(x86::rsp, 8));
