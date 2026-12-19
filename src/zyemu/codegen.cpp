@@ -1168,11 +1168,7 @@ namespace zyemu::codegen
         entry.instrData = instrData;
 
         // Insert into the cache.
-#ifndef NEW_CACHE_LOOKUP
-        cpuState->cacheEntries[ip] = entry;
-#else
         cpuState->cacheEntries.insert(ip, entry);
-#endif
 
         return entry.func;
     }
