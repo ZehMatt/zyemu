@@ -35,7 +35,9 @@ namespace zyemu
 
         ThreadId createThread();
 
-        void destroyThread(ThreadId tid);
+        StatusCode destroyThread(ThreadId tid);
+
+        ThreadState getThreadState(ThreadId tid);
 
         StatusCode setRegData(ThreadId tid, Reg reg, std::span<const std::byte> data);
 

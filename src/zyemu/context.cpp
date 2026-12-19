@@ -115,57 +115,131 @@ namespace zyemu
         }
     }
 
+    constexpr ThreadId makeThreadId(std::uint8_t version, std::uint32_t index)
+    {
+        assert((index & 0xFF000000u) == 0);
+
+        std::uint32_t res = index;
+        res <<= 8;
+        res |= version;
+
+        return static_cast<ThreadId>(res);
+    }
+
+    constexpr std::uint32_t getThreadIndex(ThreadId id)
+    {
+        return static_cast<std::uint32_t>(id) >> 8;
+    }
+
+    constexpr std::uint8_t getThreadVersion(ThreadId id)
+    {
+        return static_cast<std::uint8_t>(static_cast<std::uint32_t>(id) & 0xFFu);
+    }
+
+    constexpr std::uint8_t nextThreadVersion(std::uint8_t current)
+    {
+        current++;
+        if (current == 0xFF)
+            return 0;
+        return current;
+    }
+
     ThreadId Context::createThread()
     {
-        const auto initThread = [&](ThreadData& th, ThreadId tid) {
+        const auto initThread = [&](ThreadData& th, std::uint8_t version, std::uint32_t index) {
             th.state = ThreadState::idle;
+            th.version = version;
             th.context = {};
             th.context.cpuState = state;
-            th.context.tid = tid;
+            th.context.tid = makeThreadId(version, index);
         };
 
         for (std::size_t i = 0; i < this->state->threads.size(); ++i)
         {
             ThreadData& th = state->threads[i];
-            if (th.state != detail::ThreadState::dead)
+            if (th.state != ThreadState::dead)
             {
                 continue;
             }
 
-            const auto tid = static_cast<ThreadId>(i);
-            initThread(th, tid);
+            const auto threadVersion = nextThreadVersion(th.version);
+            const auto threadIndex = static_cast<std::uint32_t>(i);
+            initThread(th, threadVersion, threadIndex);
 
-            return tid;
+            return th.context.tid;
         }
 
-        const auto tid = static_cast<ThreadId>(state->threads.size());
+        const auto threadIndex = static_cast<std::uint32_t>(state->threads.size());
         auto& th = state->threads.emplace_back();
 
-        initThread(th, tid);
+        const auto threadVersion = nextThreadVersion(th.version);
 
-        return tid;
+        initThread(th, threadVersion, threadIndex);
+
+        return th.context.tid;
+    }
+
+    static ThreadData* getThreadDirect(detail::CPUState* state, ThreadId tid)
+    {
+        const auto idx = getThreadIndex(tid);
+        if (idx >= state->threads.size())
+        {
+            assert(false);
+            return nullptr;
+        }
+
+        auto& th = state->threads[idx];
+
+        // Check handle to ensure version matches.
+        if (th.context.tid != tid)
+        {
+            assert(false);
+            return nullptr;
+        }
+
+        assert(getThreadVersion(tid) == th.version);
+
+        return &th;
     }
 
     static ThreadData* getThread(detail::CPUState* state, ThreadId tid)
     {
-        const auto idx = static_cast<std::size_t>(tid);
-        if (idx >= state->threads.size())
+        auto* th = getThreadDirect(state, tid);
+        if (th == nullptr)
         {
             return nullptr;
         }
-        return &state->threads[idx];
-    }
 
-    void Context::destroyThread(ThreadId tid)
-    {
-        const auto idx = static_cast<std::size_t>(tid);
-        if (idx >= state->threads.size())
+        if (th->state == ThreadState::dead)
         {
-            return;
+            return nullptr;
         }
 
-        ThreadData& th = state->threads[idx];
-        th.state = ThreadState::dead;
+        return th;
+    }
+
+    StatusCode Context::destroyThread(ThreadId tid)
+    {
+        auto* th = getThread(state, tid);
+        if (!th)
+        {
+            return StatusCode::invalidThread;
+        }
+
+        th->state = ThreadState::dead;
+
+        return StatusCode::success;
+    }
+
+    ThreadState Context::getThreadState(ThreadId tid)
+    {
+        auto* th = getThreadDirect(state, tid);
+        if (!th)
+        {
+            return ThreadState::invalid;
+        }
+
+        return th->state;
     }
 
     static RegInfo getThreadRegInfo(CPUState* state, const ThreadContext& ctx, Reg reg)

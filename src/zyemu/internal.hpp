@@ -18,13 +18,6 @@ namespace zyemu
     {
         struct CPUState;
 
-        enum class ThreadState
-        {
-            dead = 0,
-            idle,
-            running,
-        };
-
         struct X87State
         {
             using Reg = std::array<std::byte, 10>;
@@ -76,6 +69,7 @@ namespace zyemu
         {
             ThreadState state{};
             ThreadContext context{};
+            std::uint8_t version{};
         };
 
         struct CacheRegion

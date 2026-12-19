@@ -257,6 +257,14 @@ namespace zyemu
         invalid = 0xFFFFFFFFU,
     };
 
+    enum class ThreadState : std::uint32_t
+    {
+        dead,
+        idle,
+        running,
+        invalid = 0xFFFFFFFFU,
+    };
+
     enum class CpuModel : std::uint8_t
     {
         host,
