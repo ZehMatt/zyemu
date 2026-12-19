@@ -261,6 +261,79 @@ namespace zyemu::codegen
         return { res };
     }
 
+    static bool handlerCallsOut(CpuModel cpuModel, const DecodedInstruction& instr)
+    {
+        switch (instr.decoded.mnemonic)
+        {
+            case ZYDIS_MNEMONIC_IDIV:
+            case ZYDIS_MNEMONIC_FXSAVE:
+            case ZYDIS_MNEMONIC_FXSAVE64:
+            case ZYDIS_MNEMONIC_FXRSTOR:
+            case ZYDIS_MNEMONIC_FXRSTOR64:
+                return true;
+            case ZYDIS_MNEMONIC_CPUID:
+                return cpuModel != CpuModel::host;
+            default:
+                break;
+        }
+
+        for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
+        {
+            const auto& op = instr.operands[i];
+            if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.type != ZYDIS_MEMOP_TYPE_AGEN)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    static RegSet getFixedGuestRegs(ZydisMachineMode mode, const DecodedInstruction& instr)
+    {
+        bool usesGp8Hi = false;
+        for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
+        {
+            const auto& op = instr.operands[i];
+            if (op.type == ZYDIS_OPERAND_TYPE_REGISTER && Reg{ op.reg.value }.isGp8Hi())
+            {
+                usesGp8Hi = true;
+            }
+        }
+
+        RegSet fixed;
+        const auto addRoot = [&](ZydisRegister reg) {
+            if (reg == ZYDIS_REGISTER_NONE || !Reg{ reg }.isGpFamily() || !isAddressableReg(reg))
+            {
+                return;
+            }
+            fixed.insert(getLargestSupportedReg(mode, reg));
+        };
+
+        for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
+        {
+            const auto& op = instr.operands[i];
+            const bool isFixed = usesGp8Hi || op.visibility != ZYDIS_OPERAND_VISIBILITY_EXPLICIT
+                || (op.type == ZYDIS_OPERAND_TYPE_REGISTER && op.encoding == ZYDIS_OPERAND_ENCODING_NONE);
+            if (!isFixed)
+            {
+                continue;
+            }
+
+            if (op.type == ZYDIS_OPERAND_TYPE_REGISTER)
+            {
+                addRoot(op.reg.value);
+            }
+            else if (op.type == ZYDIS_OPERAND_TYPE_MEMORY)
+            {
+                addRoot(op.mem.base);
+                addRoot(op.mem.index);
+            }
+        }
+
+        return fixed;
+    }
+
     static StatusCode initGenerateState(GeneratorState& state, const DecodedInstruction& instr)
     {
         state.mode = instr.decoded.machine_mode;
@@ -299,9 +372,25 @@ namespace zyemu::codegen
             return res;
         }
 
+        const auto fixedRegs = getFixedGuestRegs(state.mode, instr);
+
         // Allocate the context register.
         {
-            if (auto reg = allocateGpReg(state, x86::r12); reg.hasError())
+            Reg preferredCtx = x86::r12;
+            if (!state.callsOut)
+            {
+                preferredCtx = {};
+                for (const Reg candidate : { Reg{ x86::rcx }, Reg{ x86::rdx }, Reg{ x86::r8 }, Reg{ x86::r9 }, Reg{ x86::r10 }, Reg{ x86::r11 } })
+                {
+                    if (!fixedRegs.contains(candidate))
+                    {
+                        preferredCtx = candidate;
+                        break;
+                    }
+                }
+            }
+
+            if (auto reg = allocateGpReg(state, preferredCtx); reg.hasError())
             {
                 return reg.getError();
             }
@@ -311,7 +400,11 @@ namespace zyemu::codegen
             }
         }
 
+        state.needsFrame = state.callsOut || usesX87State(instr) || usesMxcsr(instr)
+            || isFxsaveFamily(instr.decoded.mnemonic);
+
         // Allocate the frame register.
+        if (state.needsFrame)
         {
             if (auto reg = allocateGpReg(state, x86::r13); reg.hasError())
             {
@@ -351,9 +444,30 @@ namespace zyemu::codegen
 
             for (const auto reg : regsUsed)
             {
+                if (!reg.isGpFamily() || !fixedRegs.contains(reg))
+                {
+                    continue;
+                }
+
+                auto remappedReg = allocateGpReg(state, reg);
+                if (remappedReg.hasError())
+                {
+                    return remappedReg.getError();
+                }
+
+                state.regRemap[reg] = *remappedReg;
+            }
+
+            for (const auto reg : regsUsed)
+            {
                 if (reg.isGpFamily())
                 {
-                    auto remappedReg = allocateGpReg(state, reg);
+                    if (fixedRegs.contains(reg))
+                    {
+                        continue;
+                    }
+
+                    auto remappedReg = allocateGpReg(state);
                     if (remappedReg.hasError())
                     {
                         return remappedReg.getError();
@@ -503,7 +617,7 @@ namespace zyemu::codegen
         std::int32_t saveAreaSize = 0;
         for (const auto reg : state.usedGpRegs)
         {
-            if (std::ranges::contains(kNonVolatileGpRegs64, reg))
+            if (reg != state.regStackFrame && std::ranges::contains(kNonVolatileGpRegs64, reg))
             {
                 saveAreaSize += ZydisRegisterGetWidth(state.mode, reg) / 8;
             }
@@ -516,25 +630,42 @@ namespace zyemu::codegen
             }
         }
 
-        state.volatileRegArea = state.stackFrameSize;
-        state.stackFrameSize += (saveAreaSize + 15) & ~15;
+        if (state.needsFrame)
+        {
+            state.volatileRegArea = state.stackFrameSize;
+            state.stackFrameSize += (saveAreaSize + 15) & ~15;
+        }
+        else
+        {
+            state.volatileRegArea = 0;
+            state.stackFrameSize = saveAreaSize;
+        }
+
+        const auto saveBase = state.needsFrame ? frameReg : Reg{ x86::rsp };
 
         // Home area prologue.
         ar.bind(state.lblPrologue);
 
         // Setup stack frame.
-        ar.push(frameReg);
-        ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, -state.stackFrameSize));
-        ar.mov(frameReg, x86::rsp); // Save the stack frame pointer.
+        if (state.needsFrame)
+        {
+            ar.push(frameReg);
+            ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, -state.stackFrameSize));
+            ar.mov(frameReg, x86::rsp); // Save the stack frame pointer.
+        }
+        else if (state.stackFrameSize != 0)
+        {
+            ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, -state.stackFrameSize));
+        }
 
         // Save non-volatile GP registers.
         std::int32_t savedOffset = state.volatileRegArea;
         for (const auto reg : state.usedGpRegs)
         {
-            if (std::ranges::contains(kNonVolatileGpRegs64, reg))
+            if (reg != state.regStackFrame && std::ranges::contains(kNonVolatileGpRegs64, reg))
             {
                 const auto regBitSize = ZydisRegisterGetWidth(state.mode, reg);
-                ar.mov(x86::ptr(regBitSize, frameReg, savedOffset), reg);
+                ar.mov(x86::ptr(regBitSize, saveBase, savedOffset), reg);
                 savedOffset += regBitSize / 8;
             }
         }
@@ -547,15 +678,15 @@ namespace zyemu::codegen
                 const auto regBitSize = ZydisRegisterGetWidth(state.mode, reg);
                 if (reg.isXmm())
                 {
-                    ar.movups(x86::ptr(regBitSize, frameReg, savedOffset), reg);
+                    ar.movups(x86::ptr(regBitSize, saveBase, savedOffset), reg);
                 }
                 else if (reg.isYmm())
                 {
-                    ar.vmovups(x86::ptr(regBitSize, frameReg, savedOffset), reg);
+                    ar.vmovups(x86::ptr(regBitSize, saveBase, savedOffset), reg);
                 }
                 else if (reg.isZmm())
                 {
-                    ar.vmovups(x86::ptr(regBitSize, frameReg, savedOffset), x86::k0, reg);
+                    ar.vmovups(x86::ptr(regBitSize, saveBase, savedOffset), x86::k0, reg);
                 }
                 savedOffset += regBitSize / 8;
             }
@@ -674,14 +805,16 @@ namespace zyemu::codegen
             ar.mov(x86::rax, state.regStatus);
         }
 
+        const auto saveBase = state.needsFrame ? frameReg : Reg{ x86::rsp };
+
         // Restore non-volatile GP registers.
         std::int32_t savedOffset = state.volatileRegArea;
         for (const auto reg : state.usedGpRegs)
         {
-            if (std::ranges::contains(kNonVolatileGpRegs64, reg))
+            if (reg != state.regStackFrame && std::ranges::contains(kNonVolatileGpRegs64, reg))
             {
                 const auto regBitSize = ZydisRegisterGetWidth(state.mode, reg);
-                ar.mov(reg, x86::ptr(regBitSize, frameReg, savedOffset));
+                ar.mov(reg, x86::ptr(regBitSize, saveBase, savedOffset));
                 savedOffset += regBitSize / 8;
             }
         }
@@ -695,15 +828,15 @@ namespace zyemu::codegen
                 const auto regBitSize = ZydisRegisterGetWidth(state.mode, reg);
                 if (reg.isXmm())
                 {
-                    ar.movups(reg, x86::ptr(regBitSize, frameReg, savedOffset));
+                    ar.movups(reg, x86::ptr(regBitSize, saveBase, savedOffset));
                 }
                 else if (reg.isYmm())
                 {
-                    ar.vmovups(reg, x86::ptr(regBitSize, frameReg, savedOffset));
+                    ar.vmovups(reg, x86::ptr(regBitSize, saveBase, savedOffset));
                 }
                 else if (reg.isZmm())
                 {
-                    ar.vmovups(reg, x86::k0, x86::ptr(regBitSize, frameReg, savedOffset));
+                    ar.vmovups(reg, x86::k0, x86::ptr(regBitSize, saveBase, savedOffset));
                 }
                 savedOffset += regBitSize / 8;
             }
@@ -716,9 +849,16 @@ namespace zyemu::codegen
         }
 
         // Restore stack frame.
-        ar.mov(x86::rsp, frameReg);
-        ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, +state.stackFrameSize));
-        ar.pop(frameReg);
+        if (state.needsFrame)
+        {
+            ar.mov(x86::rsp, frameReg);
+            ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, +state.stackFrameSize));
+            ar.pop(frameReg);
+        }
+        else if (state.stackFrameSize != 0)
+        {
+            ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, +state.stackFrameSize));
+        }
 
         ar.ret();
 
@@ -771,6 +911,12 @@ namespace zyemu::codegen
         ar.setInsertPos(ar.getNodeCount());
 
         if (auto res = generateExit(state, instr); res != StatusCode::success)
+        {
+            return res;
+        }
+
+        // Apply optimizations.
+        if (auto res = optimize(state); res != StatusCode::success)
         {
             return res;
         }
@@ -959,6 +1105,7 @@ namespace zyemu::codegen
         // Generate instruction handler.
         GeneratorState state{};
         state.cpuModel = cpuModel;
+        state.callsOut = handlerCallsOut(cpuModel, *decoded);
         if (cpuModel != CpuModel::host)
         {
             detail::FlagFixup fixup{};

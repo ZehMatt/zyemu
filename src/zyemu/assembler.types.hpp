@@ -2,6 +2,7 @@
 
 #include <Zydis/Mnemonic.h>
 #include <Zydis/SharedTypes.h>
+#include <array>
 #include <cstdint>
 #include <sfl/static_vector.hpp>
 #include <variant>
@@ -122,7 +123,9 @@ namespace zyemu
     struct Instruction
     {
         ZydisMnemonic mnemonic{};
-        sfl::static_vector<Operand, 5 /*ZYDIS_ENCODER_MAX_OPERANDS*/> operands{};
+        sfl::static_vector<Operand, ZYDIS_MAX_OPERAND_COUNT> operands{};
+        std::array<ZydisOperandActions, ZYDIS_MAX_OPERAND_COUNT> actions{};
+        std::array<ZydisOperandVisibility, ZYDIS_MAX_OPERAND_COUNT> visibility{};
     };
 
 } // namespace zyemu

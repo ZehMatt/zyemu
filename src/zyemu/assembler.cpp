@@ -75,12 +75,17 @@ namespace zyemu::x86
         ZydisEncoderRequest request{};
         request.machine_mode = state.mode;
         request.mnemonic = instr.mnemonic;
-        request.operand_count = instr.operands.size();
         request.branch_type = ZYDIS_BRANCH_TYPE_NONE;
 
         bool needsPass = false;
         for (std::size_t i = 0; i < instr.operands.size(); i++)
         {
+            if (instr.visibility[i] == ZYDIS_OPERAND_VISIBILITY_HIDDEN)
+            {
+                break;
+            }
+            request.operand_count = i + 1;
+
             const auto op = instr.operands[i];
             auto& dstOp = request.operands[i];
             if (const auto* opReg = std::get_if<Reg>(&op); opReg != nullptr)
@@ -166,8 +171,13 @@ namespace zyemu::x86
         */
 
         std::string operandsStr;
-        for (const auto& op : instr.operands)
+        for (std::size_t i = 0; i < instr.operands.size(); ++i)
         {
+            const auto& op = instr.operands[i];
+            if (instr.visibility[i] == ZYDIS_OPERAND_VISIBILITY_HIDDEN)
+            {
+                break;
+            }
             if (!operandsStr.empty())
             {
                 std::format_to(std::back_inserter(operandsStr), ", ");

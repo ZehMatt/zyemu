@@ -30,6 +30,10 @@ namespace zyemu::codegen
 
         bool exitSyncRegs{ true };
 
+        bool callsOut{};
+
+        bool needsFrame{};
+
         // Register allocation state.
         sfl::static_vector<Reg, 16> freeGpRegs{};
         sfl::static_vector<Reg, 16> freeSimdRegs{};
@@ -178,6 +182,8 @@ namespace zyemu::codegen
     using BodyGeneratorHandler = StatusCode (*)(GeneratorState& state, const DecodedInstruction& instr);
 
     Reg getRemappedReg(GeneratorState& state, Reg reg);
+
+    StatusCode optimize(GeneratorState& state);
 
     Result<Reg> allocateGpReg(GeneratorState& state, Reg preferredReg = {});
     Result<Reg> allocateSimdReg(GeneratorState& state, Reg preferredReg = {});

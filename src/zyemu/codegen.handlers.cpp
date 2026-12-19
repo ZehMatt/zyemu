@@ -450,8 +450,8 @@ namespace zyemu::codegen
         auto& ar = state.assembler;
         const auto x87Offset = static_cast<std::int32_t>(offsetof(detail::ThreadContext, x87));
 
-        ar.emit(ZYDIS_MNEMONIC_FNSAVE, x86::ptr(kX87StateBitSize, state.regStackFrame, state.x87SaveArea));
-        ar.emit(ZYDIS_MNEMONIC_FRSTOR, x86::ptr(kX87StateBitSize, state.regCtx, x87Offset));
+        ar.fnsave(x86::ptr(kX87StateBitSize, state.regStackFrame, state.x87SaveArea));
+        ar.frstor(x86::ptr(kX87StateBitSize, state.regCtx, x87Offset));
     }
 
     static void emitX87StoreGuestState(GeneratorState& state)
@@ -459,8 +459,8 @@ namespace zyemu::codegen
         auto& ar = state.assembler;
         const auto x87Offset = static_cast<std::int32_t>(offsetof(detail::ThreadContext, x87));
 
-        ar.emit(ZYDIS_MNEMONIC_FNSAVE, x86::ptr(kX87StateBitSize, state.regCtx, x87Offset));
-        ar.emit(ZYDIS_MNEMONIC_FRSTOR, x86::ptr(kX87StateBitSize, state.regStackFrame, state.x87SaveArea));
+        ar.fnsave(x86::ptr(kX87StateBitSize, state.regCtx, x87Offset));
+        ar.frstor(x86::ptr(kX87StateBitSize, state.regStackFrame, state.x87SaveArea));
     }
 
     static constexpr std::int32_t kMxcsrOffset = static_cast<std::int32_t>(offsetof(detail::ThreadContext, mxcsr));
@@ -472,12 +472,12 @@ namespace zyemu::codegen
         auto& ar = state.assembler;
         const auto regTemp = x86::changeRegSize(state.regStatus, 32);
 
-        ar.emit(ZYDIS_MNEMONIC_STMXCSR, x86::dword_ptr(state.regStackFrame, state.mxcsrArea));
+        ar.stmxcsr(x86::dword_ptr(state.regStackFrame, state.mxcsrArea));
         ar.mov(regTemp, x86::dword_ptr(state.regCtx, kMxcsrOffset));
         ar.or_(regTemp, Imm(kMxcsrExceptionMasks));
         ar.and_(regTemp, Imm(~kMxcsrFlagsMask));
         ar.mov(x86::dword_ptr(state.regStackFrame, state.mxcsrArea + 4), regTemp);
-        ar.emit(ZYDIS_MNEMONIC_LDMXCSR, x86::dword_ptr(state.regStackFrame, state.mxcsrArea + 4));
+        ar.ldmxcsr(x86::dword_ptr(state.regStackFrame, state.mxcsrArea + 4));
     }
 
     static void emitMxcsrStoreGuest(GeneratorState& state, Reg regTemp2, const Label& lblSimdError)
@@ -486,8 +486,8 @@ namespace zyemu::codegen
         const auto regTemp = x86::changeRegSize(state.regStatus, 32);
         const auto regTemp2Sized = x86::changeRegSize(regTemp2, 32);
 
-        ar.emit(ZYDIS_MNEMONIC_STMXCSR, x86::dword_ptr(state.regStackFrame, state.mxcsrArea + 4));
-        ar.emit(ZYDIS_MNEMONIC_LDMXCSR, x86::dword_ptr(state.regStackFrame, state.mxcsrArea));
+        ar.stmxcsr(x86::dword_ptr(state.regStackFrame, state.mxcsrArea + 4));
+        ar.ldmxcsr(x86::dword_ptr(state.regStackFrame, state.mxcsrArea));
 
         ar.pushfq();
         ar.mov(regTemp, x86::dword_ptr(state.regStackFrame, state.mxcsrArea + 4));
@@ -751,15 +751,15 @@ namespace zyemu::codegen
     {
         if (bitSize >= 64)
         {
-            ar.emit(ZYDIS_MNEMONIC_MOV, dst, src);
+            ar.mov(dst, src);
         }
         else if (bitSize == 32)
         {
-            ar.emit(ZYDIS_MNEMONIC_MOV, x86::changeRegSize(dst, 32), src);
+            ar.mov(x86::changeRegSize(dst, 32), src);
         }
         else
         {
-            ar.emit(ZYDIS_MNEMONIC_MOVZX, x86::changeRegSize(dst, 32), src);
+            ar.movzx(x86::changeRegSize(dst, 32), src);
         }
     }
 
@@ -768,12 +768,12 @@ namespace zyemu::codegen
         if (bitSize == 8)
         {
             ar.test(reg, Imm(static_cast<std::int32_t>(static_cast<std::int8_t>(1U << bit))));
-            ar.emit(ZYDIS_MNEMONIC_SETNZ, out8);
+            ar.setnz(out8);
         }
         else
         {
             ar.bt(reg, Imm(bit));
-            ar.emit(ZYDIS_MNEMONIC_SETB, out8);
+            ar.setb(out8);
         }
     }
 
@@ -871,7 +871,7 @@ namespace zyemu::codegen
     {
         auto& ar = state.assembler;
 
-        if (newInstr.operands.size() != 3 || !std::holds_alternative<Reg>(newInstr.operands[0])
+        if (instr.decoded.operand_count_visible != 3 || !std::holds_alternative<Reg>(newInstr.operands[0])
             || !std::holds_alternative<Reg>(newInstr.operands[1]))
         {
             loadReadFlags(state, instr);
@@ -904,14 +904,14 @@ namespace zyemu::codegen
                 const auto temp = x86::changeRegSize(*reg, 16);
                 ar.mov(temp, src);
                 loadReadFlags(state, instr);
-                ar.emit(fixup.mnemonic, temp, dst, reducedCount);
+                fixup.mnemonic == ZYDIS_MNEMONIC_SHLD ? ar.shld(temp, dst, reducedCount) : ar.shrd(temp, dst, reducedCount);
                 ar.mov(dst, temp);
                 releaseGpReg(state, *reg);
             }
             else
             {
                 loadReadFlags(state, instr);
-                ar.emit(fixup.mnemonic, dst, src, reducedCount);
+                fixup.mnemonic == ZYDIS_MNEMONIC_SHLD ? ar.shld(dst, src, reducedCount) : ar.shrd(dst, src, reducedCount);
             }
             return StatusCode::success;
         }
@@ -952,11 +952,11 @@ namespace zyemu::codegen
         loadReadFlags(state, instr);
         if (isIntel)
         {
-            ar.emit(fixup.mnemonic, srcTemp, dstTemp, regCount);
+            fixup.mnemonic == ZYDIS_MNEMONIC_SHLD ? ar.shld(srcTemp, dstTemp, regCount) : ar.shrd(srcTemp, dstTemp, regCount);
         }
         else
         {
-            ar.emit(fixup.mnemonic, dstTemp, srcTemp, regCount);
+            fixup.mnemonic == ZYDIS_MNEMONIC_SHLD ? ar.shld(dstTemp, srcTemp, regCount) : ar.shrd(dstTemp, srcTemp, regCount);
         }
         ar.mov(regCount64, *regSaved);
         ar.mov(dst, isIntel ? srcTemp : dstTemp);
@@ -1107,7 +1107,7 @@ namespace zyemu::codegen
                 else
                 {
                     lblSkip = ar.createLabel();
-                    ar.emit(ZYDIS_MNEMONIC_CMP, capture.count, Imm(2));
+                    ar.cmp(capture.count, Imm(2));
                     ar.jb(lblSkip);
                 }
             }
@@ -1127,24 +1127,24 @@ namespace zyemu::codegen
                     break;
                 case FlagFormula::resultZF:
                     ar.test(value, value);
-                    ar.emit(ZYDIS_MNEMONIC_SETZ, a8);
+                    ar.setz(a8);
                     emitInsertFlagBit(ar, flags, *regA, flagBit);
                     break;
                 case FlagFormula::resultSF:
                     ar.test(value, value);
-                    ar.emit(ZYDIS_MNEMONIC_SETS, a8);
+                    ar.sets(a8);
                     emitInsertFlagBit(ar, flags, *regA, flagBit);
                     break;
                 case FlagFormula::resultPF:
                     ar.test(value, value);
-                    ar.emit(ZYDIS_MNEMONIC_SETP, a8);
+                    ar.setp(a8);
                     emitInsertFlagBit(ar, flags, *regA, flagBit);
                     break;
                 case FlagFormula::bitScanPF:
                     ar.test(capture.source, capture.source);
-                    ar.emit(ZYDIS_MNEMONIC_SETZ, a8);
+                    ar.setz(a8);
                     ar.test(value, value);
-                    ar.emit(ZYDIS_MNEMONIC_SETP, b8);
+                    ar.setp(b8);
                     ar.or_(a8, b8);
                     emitInsertFlagBit(ar, flags, *regA, flagBit);
                     break;
@@ -1184,8 +1184,8 @@ namespace zyemu::codegen
             else
             {
                 const auto lblSkipWrap = ar.createLabel();
-                ar.emit(ZYDIS_MNEMONIC_CMP, capture.count, Imm(16));
-                ar.emit(ZYDIS_MNEMONIC_JBE, lblSkipWrap);
+                ar.cmp(capture.count, Imm(16));
+                ar.jbe(lblSkipWrap);
                 ar.and_(flags, Imm(~clearMask));
                 ar.bind(lblSkipWrap);
             }
@@ -1199,6 +1199,39 @@ namespace zyemu::codegen
         releaseGpReg(state, *regB);
 
         return StatusCode::success;
+    }
+
+    static void copyGuestOperandInfo(GeneratorState& state, const DecodedInstruction& instr, Instruction& newInstr)
+    {
+        const auto toHost = [&](ZydisRegister reg) {
+            const Reg root{ ZydisRegisterGetLargestEnclosing(state.mode, reg) };
+            return state.regRemap.contains(root) ? getRemappedReg(state, Reg{ reg }) : Reg{ reg };
+        };
+
+        for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
+        {
+            const auto& op = instr.operands[i];
+            if (i >= instr.decoded.operand_count_visible)
+            {
+                if (op.type == ZYDIS_OPERAND_TYPE_REGISTER)
+                {
+                    newInstr.operands.push_back(toHost(op.reg.value));
+                }
+                else if (op.type == ZYDIS_OPERAND_TYPE_MEMORY)
+                {
+                    newInstr.operands.push_back(
+                        Mem{ op.size, Reg{ op.mem.segment }, toHost(op.mem.base), toHost(op.mem.index), 0, op.mem.scale, {} });
+                }
+                else
+                {
+                    continue;
+                }
+            }
+
+            const auto index = i < instr.decoded.operand_count_visible ? i : newInstr.operands.size() - 1;
+            newInstr.actions[index] = op.actions;
+            newInstr.visibility[index] = op.visibility;
+        }
     }
 
     static StatusCode generateHandlerGeneric(GeneratorState& state, const DecodedInstruction& instr)
@@ -1264,6 +1297,8 @@ namespace zyemu::codegen
                 newInstr.mnemonic = ZYDIS_MNEMONIC_MOV;
                 newInstr.operands[1] = Imm(static_cast<std::int64_t>(address));
             }
+
+            copyGuestOperandInfo(state, instr, newInstr);
 
             if (isX87Waiting)
             {
@@ -1688,7 +1723,7 @@ namespace zyemu::codegen
 
         // Abusing regStatus for target address.
         ar.mov(regStatus, *targetAddr);
-        ar.emit(TCmovCond, *regTemp, regStatus);
+        ar.cmovcc(TCmovCond, *regTemp, regStatus);
 
         ar.mov(x86::qword_ptr(baseReg, ctxIpInfo.offset), *regTemp);
 
@@ -1780,10 +1815,7 @@ namespace zyemu::codegen
         }
 
         // div.
-        Instruction divIns;
-        divIns.operands.push_back(*opDivisor);
-        divIns.mnemonic = ZYDIS_MNEMONIC_DIV;
-        ar.emit(divIns);
+        ar.div(*opDivisor);
 
         // Update IP.
         ar.add(x86::qword_ptr(baseReg, ctxIpInfo.offset), Imm(instr.decoded.length));
@@ -2268,7 +2300,9 @@ namespace zyemu::codegen
         ar.mov(regValueSized, x86::ptr(bitSize, state.regStackFrame, state.memoryRWArea));
 
         loadReadFlags(state, instr);
-        ar.emit(instr.decoded.mnemonic, regValueSized, regOffset);
+        Instruction bitInstr{ instr.decoded.mnemonic, { regValueSized, regOffset } };
+        copyGuestOperandInfo(state, instr, bitInstr);
+        ar.emit(bitInstr);
         storeModifiedFlags(state, instr);
 
         if (instr.decoded.mnemonic != ZYDIS_MNEMONIC_BT)

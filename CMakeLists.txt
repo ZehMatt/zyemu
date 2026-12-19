@@ -33,6 +33,7 @@ set(zyemu_SOURCES
 	"src/zyemu/codegen.data.hpp"
 	"src/zyemu/codegen.handlers.cpp"
 	"src/zyemu/codegen.hpp"
+	"src/zyemu/codegen.optimizer.cpp"
 	"src/zyemu/context.cpp"
 	"src/zyemu/cpu.memory.cpp"
 	"src/zyemu/cpu.memory.hpp"
