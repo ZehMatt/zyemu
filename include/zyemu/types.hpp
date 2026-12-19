@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <ostream>
 #include <variant>
+#include <zyemu/platform.hpp>
 
 namespace zyemu
 {
@@ -284,18 +285,6 @@ namespace zyemu
     {
         return static_cast<MemoryProtection>(static_cast<std::uint8_t>(a) & static_cast<std::uint8_t>(b));
     }
-
-    // TODO: Move this into platform.hpp
-#ifdef _WIN32
-#    ifdef _MSC_VER
-#        define ZYEMU_FASTCALL __fastcall
-#    else
-#        define ZYEMU_FASTCALL __attribute__((fastcall))
-#    endif
-#else
-#    define ZYEMU_FASTCALL
-    static_assert(false, "Unsupported platform");
-#endif
 
     using MemoryReadHandler = StatusCode(ZYEMU_FASTCALL*)(
         ThreadId tid, uint64_t address, void* buffer, size_t length, void* userData);

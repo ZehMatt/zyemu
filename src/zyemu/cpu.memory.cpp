@@ -305,8 +305,7 @@ namespace zyemu::memory
     }
 
     StatusCode readMemory(
-        CPUState* state, ThreadId tid, std::uint64_t address, void* buffer, std::size_t length,
-        MemoryProtection required)
+        CPUState* state, ThreadId tid, std::uint64_t address, void* buffer, std::size_t length, MemoryProtection required)
     {
         if (state->memReadHandler != nullptr)
         {
@@ -317,8 +316,7 @@ namespace zyemu::memory
     }
 
     StatusCode writeMemory(
-        CPUState* state, ThreadId tid, std::uint64_t address, const void* buffer, std::size_t length,
-        MemoryProtection required)
+        CPUState* state, ThreadId tid, std::uint64_t address, const void* buffer, std::size_t length, MemoryProtection required)
     {
         if (state->memWriteHandler != nullptr)
         {

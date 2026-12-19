@@ -74,4 +74,4 @@ namespace zyemu::benchmarks
     }
     BENCHMARK(BM_Step_Paddb_Mmx);
 
-}
+} // namespace zyemu::benchmarks

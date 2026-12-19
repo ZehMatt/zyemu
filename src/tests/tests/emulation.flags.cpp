@@ -1,5 +1,5 @@
-#include "testing.hpp"
 #include "memory.hpp"
+#include "testing.hpp"
 
 #include <zyemu/zyemu.hpp>
 

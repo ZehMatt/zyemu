@@ -2,8 +2,8 @@
 
 #include <algorithm>
 #include <chrono>
-#include <format>
 #include <cstdint>
+#include <format>
 #include <functional>
 #include <initializer_list>
 #include <print>
@@ -222,17 +222,16 @@ namespace zyemu::benchmarks
                 }
 
                 const double scale = elapsed > 0.0 ? (minTime * 1.2) / elapsed : 10.0;
-                iterations = static_cast<std::uint64_t>(
-                    static_cast<double>(iterations) * std::clamp(scale, 2.0, 10.0));
+                iterations = static_cast<std::uint64_t>(static_cast<double>(iterations) * std::clamp(scale, 2.0, 10.0));
             }
         }
 
         return result;
     }
 
-}
+} // namespace zyemu::benchmarks
 
 #define BENCHMARK(fn) static const bool fn##_registered = ::zyemu::benchmarks::registerBenchmark(#fn, fn)
 
-#define BENCHMARK_ARGS(fn, ...)                                                                                        \
+#define BENCHMARK_ARGS(fn, ...)                                                                                                \
     static const bool fn##_registered = ::zyemu::benchmarks::registerBenchmarkArgs(#fn, fn, { __VA_ARGS__ })

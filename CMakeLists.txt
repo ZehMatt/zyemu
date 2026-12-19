@@ -20,6 +20,7 @@ unset(CMAKE_FOLDER)
 
 # Target: zyemu
 set(zyemu_SOURCES
+	"include/zyemu/platform.hpp"
 	"include/zyemu/registers.hpp"
 	"include/zyemu/types.hpp"
 	"include/zyemu/zyemu.hpp"
@@ -43,7 +44,6 @@ set(zyemu_SOURCES
 	"src/zyemu/hashmap.hpp"
 	"src/zyemu/internal.hpp"
 	"src/zyemu/platform.cpp"
-	"src/zyemu/platform.hpp"
 	"src/zyemu/thread.cpp"
 	"src/zyemu/thread.hpp"
 )

@@ -20,4 +20,4 @@ namespace zyemu::tests
 
     std::vector<std::string> listTestData();
 
-}
+} // namespace zyemu::tests

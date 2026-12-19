@@ -1,10 +1,10 @@
 #include "cpu.models.hpp"
 
-#include "platform.hpp"
 #include "thread.hpp"
 
 #include <algorithm>
 #include <cstring>
+#include <zyemu/platform.hpp>
 
 namespace zyemu::models
 {

@@ -1,7 +1,6 @@
-#include "platform.hpp"
-
 #include <cstdint>
 #include <functional>
+#include <zyemu/platform.hpp>
 
 #ifdef _MSC_VER
 #    include <intrin.h>
@@ -187,8 +186,8 @@ namespace zyemu::platform
     {
         int regs[4] = {};
         cpuid(regs, static_cast<int>(leaf), static_cast<int>(subleaf));
-        return { static_cast<std::uint32_t>(regs[0]), static_cast<std::uint32_t>(regs[1]),
-                 static_cast<std::uint32_t>(regs[2]), static_cast<std::uint32_t>(regs[3]) };
+        return { static_cast<std::uint32_t>(regs[0]), static_cast<std::uint32_t>(regs[1]), static_cast<std::uint32_t>(regs[2]),
+                 static_cast<std::uint32_t>(regs[3]) };
     }
 
 } // namespace zyemu::platform

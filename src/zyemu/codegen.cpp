@@ -5,7 +5,6 @@
 #include "codegen.data.hpp"
 #include "cpu.models.hpp"
 #include "internal.hpp"
-#include "platform.hpp"
 #include "registers.hpp"
 #include "thread.hpp"
 
@@ -15,6 +14,7 @@
 #include <sfl/static_flat_map.hpp>
 #include <sfl/static_flat_set.hpp>
 #include <sfl/static_vector.hpp>
+#include <zyemu/platform.hpp>
 
 namespace zyemu::codegen
 {
@@ -416,8 +416,7 @@ namespace zyemu::codegen
             const auto& op = instr.operands[i];
             if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.type != ZYDIS_MEMOP_TYPE_AGEN)
             {
-                if ((op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)
-                    || (usesGp8Hi && instr.operandKind[i] == OperandKind::Gp))
+                if ((op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) || (usesGp8Hi && instr.operandKind[i] == OperandKind::Gp))
                 {
                     if (instr.operandKind[i] == OperandKind::Gp)
                     {
@@ -795,8 +794,8 @@ namespace zyemu::codegen
 
         std::array<std::uint8_t, 15> legacyBytes{};
         const auto legacyLength = models::getLegacyBitScanBytes(
-            cpuState->cpuModel, instr.decoded,
-            { reinterpret_cast<const std::uint8_t*>(instrBytes.data()), instrBytes.size() }, legacyBytes);
+            cpuState->cpuModel, instr.decoded, { reinterpret_cast<const std::uint8_t*>(instrBytes.data()), instrBytes.size() },
+            legacyBytes);
         if (legacyLength != 0)
         {
             const auto originalLength = instr.decoded.length;

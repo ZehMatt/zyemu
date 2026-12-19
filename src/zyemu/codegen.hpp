@@ -175,7 +175,7 @@ namespace zyemu::codegen
         return false;
     }
 
-    using BodyGeneratorHandler =StatusCode (*)(GeneratorState& state, const DecodedInstruction& instr);
+    using BodyGeneratorHandler = StatusCode (*)(GeneratorState& state, const DecodedInstruction& instr);
 
     Reg getRemappedReg(GeneratorState& state, Reg reg);
 

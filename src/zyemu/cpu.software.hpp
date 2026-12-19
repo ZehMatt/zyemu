@@ -23,4 +23,4 @@ namespace zyemu::software
 
     StatusCode ZYEMU_FASTCALL fxrstor(detail::ThreadContext& ctx, const std::byte* buffer, std::uint64_t is64);
 
-} // namespace zyemu::memory
+} // namespace zyemu::software

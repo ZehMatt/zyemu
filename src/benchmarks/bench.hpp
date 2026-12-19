@@ -1,8 +1,9 @@
 #pragma once
 
+#include "benchmark.hpp"
+
 #include <algorithm>
 #include <array>
-#include "benchmark.hpp"
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
@@ -105,4 +106,4 @@ namespace zyemu::benchmarks
         }
     }
 
-}
+} // namespace zyemu::benchmarks

@@ -1,14 +1,14 @@
 #include "cpu.software.hpp"
 
 #include "internal.hpp"
-#include "thread.hpp"
 #include "registers.hpp"
+#include "thread.hpp"
 
 #include <cstring>
 #include <immintrin.h>
 
 #ifdef _MSC_VER
-#include <__msvc_int128.hpp>
+#    include <__msvc_int128.hpp>
 
 using int128 = std::_Signed128;
 #endif
@@ -101,7 +101,6 @@ namespace zyemu::software
 
         return StatusCode::success;
     }
-
 
     // Signed divide EDX:EAX by r/m32, with result stored in EAX := Quotient, EDX := Remainder.
     StatusCode ZYEMU_FASTCALL idiv32(detail::ThreadContext& ctx, int32_t divisor)

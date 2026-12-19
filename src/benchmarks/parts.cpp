@@ -143,7 +143,6 @@ namespace zyemu::benchmarks
             doNotOptimize((*func)(&ctx));
         }
 
-
         codecache::destroyCodeCache(&cpuState);
     }
 
@@ -177,4 +176,4 @@ namespace zyemu::benchmarks
     }
     BENCHMARK(BM_Part_Handler_Fadd);
 
-}
+} // namespace zyemu::benchmarks

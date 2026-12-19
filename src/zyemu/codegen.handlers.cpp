@@ -193,10 +193,10 @@ namespace zyemu::codegen
         const auto regFrame = state.regStackFrame;
 
         // Setup call parameters
-        emitAddressCalc(ar, x86::rdx, memSrc);                        // Address
+        emitAddressCalc(ar, x86::rdx, memSrc);                                                // Address
         ar.lea(x86::r8, x86::qword_ptr(regFrame, bufferOffset.value_or(state.memoryRWArea))); // Buffer
-        ar.mov(x86::rcx, state.regCtx);                                // Context
-        ar.mov(x86::r9, Imm(bitSize / 8));                             // Size in bytes
+        ar.mov(x86::rcx, state.regCtx);                                                       // Context
+        ar.mov(x86::r9, Imm(bitSize / 8));                                                    // Size in bytes
 
         // Call memory::read
         ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, -32));
@@ -296,10 +296,10 @@ namespace zyemu::codegen
         saver.saveRegsForCall();
 
         // Setup call parameters
-        emitAddressCalc(ar, x86::rdx, memDst);                        // Address
+        emitAddressCalc(ar, x86::rdx, memDst);                                                // Address
         ar.lea(x86::r8, x86::qword_ptr(regFrame, bufferOffset.value_or(state.memoryRWArea))); // Buffer
-        ar.mov(x86::rcx, state.regCtx);                                // Context
-        ar.mov(x86::r9, Imm(bitSize / 8));                             // Size in bytes
+        ar.mov(x86::rcx, state.regCtx);                                                       // Context
+        ar.mov(x86::r9, Imm(bitSize / 8));                                                    // Size in bytes
 
         // Call memory::write
         ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, -32));
@@ -401,8 +401,9 @@ namespace zyemu::codegen
         // Process deferred memory writes from register substitution
         for (const auto& [regSrc, memDst] : state.memWrites)
         {
-            auto status = regSrc.isValid() ? performMemoryWrite(state, memDst, Operand{ regSrc }, memDst.bitSize)
-                                           : performBufferWrite(state, memDst, memDst.bitSize, getX87BufferOffset(state, memDst.bitSize));
+            auto status = regSrc.isValid()
+                ? performMemoryWrite(state, memDst, Operand{ regSrc }, memDst.bitSize)
+                : performBufferWrite(state, memDst, memDst.bitSize, getX87BufferOffset(state, memDst.bitSize));
             if (status != StatusCode::success)
                 return status;
         }
@@ -501,7 +502,7 @@ namespace zyemu::codegen
         ar.popfq();
     }
 
-    static constexpr std::int32_t kX87InstrPointerOffset =static_cast<std::int32_t>(
+    static constexpr std::int32_t kX87InstrPointerOffset = static_cast<std::int32_t>(
         offsetof(detail::ThreadContext, x87) + offsetof(detail::X87State, instrPointer));
     static constexpr std::int32_t kX87DataPointerOffset = static_cast<std::int32_t>(
         offsetof(detail::ThreadContext, x87) + offsetof(detail::X87State, dataPointer));
@@ -571,9 +572,8 @@ namespace zyemu::codegen
             break;
         }
 
-        for (const auto [offset32, offset64] :
-             { std::pair{ kX87InstrPointerOffset, kX87InstrPointer64Offset },
-               std::pair{ kX87DataPointerOffset, kX87DataPointer64Offset } })
+        for (const auto [offset32, offset64] : { std::pair{ kX87InstrPointerOffset, kX87InstrPointer64Offset },
+                                                 std::pair{ kX87DataPointerOffset, kX87DataPointer64Offset } })
         {
             const auto lblInSync = ar.createLabel();
             ar.mov(regTemp32, x86::dword_ptr(state.regCtx, offset32));
@@ -838,8 +838,7 @@ namespace zyemu::codegen
             emitZeroExtend(ar, capture.valueBefore, capture.value, fixup.size);
         }
 
-        if (std::ranges::contains(fixup.formulas, FlagFormula::bitScanPF)
-            || (asIfOne && fixup.mnemonic == ZYDIS_MNEMONIC_SHRD))
+        if (std::ranges::contains(fixup.formulas, FlagFormula::bitScanPF) || (asIfOne && fixup.mnemonic == ZYDIS_MNEMONIC_SHRD))
         {
             const auto source = getFixupOperand(state, fixup.source, newInstr, 1);
             const bool sourceIsHigh = std::holds_alternative<Reg>(source) && std::get<Reg>(source).isGp8Hi();
@@ -1086,7 +1085,8 @@ namespace zyemu::codegen
 
         ar.mov(flags, flagsMem);
 
-        for (const auto index : { kFixupOF, std::size_t{ 0 }, std::size_t{ 1 }, std::size_t{ 2 }, std::size_t{ 3 }, std::size_t{ 4 } })
+        for (const auto index :
+             { kFixupOF, std::size_t{ 0 }, std::size_t{ 1 }, std::size_t{ 2 }, std::size_t{ 3 }, std::size_t{ 4 } })
         {
             const auto formula = fixup.formulas[index];
             if (formula == FlagFormula::native)
@@ -1616,8 +1616,8 @@ namespace zyemu::codegen
         }
 
         constexpr std::uint32_t kModifiableFlags = ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_AF | ZYDIS_CPUFLAG_ZF
-            | ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_TF | ZYDIS_CPUFLAG_DF | ZYDIS_CPUFLAG_OF | ZYDIS_CPUFLAG_NT
-            | ZYDIS_CPUFLAG_AC | ZYDIS_CPUFLAG_ID;
+            | ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_TF | ZYDIS_CPUFLAG_DF | ZYDIS_CPUFLAG_OF | ZYDIS_CPUFLAG_NT | ZYDIS_CPUFLAG_AC
+            | ZYDIS_CPUFLAG_ID;
 
         const auto operandWidth = instr.decoded.operand_width;
         const auto regTemp32 = x86::changeRegSize(regStatus, 32);

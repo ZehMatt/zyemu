@@ -1,5 +1,5 @@
-#include "testing.hpp"
 #include "testdata.hpp"
+#include "testing.hpp"
 
 #include <chrono>
 #include <cstdlib>

@@ -1,5 +1,5 @@
-#include "testing.hpp"
 #include "memory.hpp"
+#include "testing.hpp"
 
 #include <array>
 #include <string>
@@ -127,7 +127,8 @@ namespace zyemu::tests
     TEST(EmulationTests, testJmpRel8)
     {
         constexpr std::uint8_t kTestShellCode[] = {
-            0xEB, 0x0E, // jmp 0x0000000004001010
+            0xEB,
+            0x0E, // jmp 0x0000000004001010
         };
 
         std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));

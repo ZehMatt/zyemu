@@ -76,4 +76,4 @@ namespace zyemu::benchmarks
     }
     BENCHMARK(BM_Memory_ApiWrite64);
 
-}
+} // namespace zyemu::benchmarks

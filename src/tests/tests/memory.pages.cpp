@@ -1,7 +1,6 @@
-#include "testing.hpp"
-
 #include "cpu.memory.hpp"
 #include "internal.hpp"
+#include "testing.hpp"
 
 #include <array>
 #include <cstring>
@@ -51,8 +50,7 @@ namespace zyemu::tests
                 return zyemu::memory::readMemory(&state, ThreadId::invalid, address, buffer, length, required);
             }
 
-            StatusCode write(
-                std::uint64_t address, const void* buffer, std::size_t length, MemoryProtection required = kW)
+            StatusCode write(std::uint64_t address, const void* buffer, std::size_t length, MemoryProtection required = kW)
             {
                 return zyemu::memory::writeMemory(&state, ThreadId::invalid, address, buffer, length, required);
             }
@@ -93,8 +91,9 @@ namespace zyemu::tests
 
                 if (level == 0)
                 {
-                    pages.insert(reinterpret_cast<const void*>(
-                        reinterpret_cast<std::uintptr_t>(child) & ~detail::kPageEntryProtectionMask));
+                    pages.insert(
+                        reinterpret_cast<const void*>(
+                            reinterpret_cast<std::uintptr_t>(child) & ~detail::kPageEntryProtectionMask));
                 }
                 else
                 {
@@ -117,7 +116,7 @@ namespace zyemu::tests
             to.state.memory.root = from.state.memory.root;
             static_cast<detail::MemoryNode*>(from.state.memory.root)->refCount.fetch_add(1);
         }
-    }
+    } // namespace
 
     TEST(MemoryPagesTests, unwrittenPagesReadZero)
     {
@@ -339,8 +338,7 @@ namespace zyemu::tests
         constexpr std::uint64_t kCode = 0x400000;
         constexpr std::uint64_t kStack = 0x7000000;
         constexpr std::uint8_t kShellCode[] = {
-            0x48, 0x89, 0x04, 0x24,
-            0x48, 0x8B, 0x1C, 0x24,
+            0x48, 0x89, 0x04, 0x24, 0x48, 0x8B, 0x1C, 0x24,
         };
 
         zyemu::Context ctx{};
@@ -578,4 +576,4 @@ namespace zyemu::tests
         ASSERT_EQ(ctx.readMemValue(kStack - 0x100, stackValue), StatusCode::success);
         ASSERT_EQ(stackValue, 0u);
     }
-}
+} // namespace zyemu::tests

@@ -28,19 +28,23 @@ namespace
         const auto messageLength = static_cast<std::uint8_t>(kMessage.size());
 
         std::vector<std::uint8_t> code = {
-            0x48, 0x8D, 0x35, 0x00, 0x00, 0x00, 0x00,
-            0xBF, 0x01, 0x00, 0x00, 0x00,
-            0xBA, messageLength, 0x00, 0x00, 0x00,
-            0xB8, static_cast<std::uint8_t>(kSysWrite), 0x00, 0x00, 0x00,
-            0x0F, 0x05,
-            0xB8, static_cast<std::uint8_t>(kSysExit), 0x00, 0x00, 0x00,
-            0xBF, 0x2A, 0x00, 0x00, 0x00,
-            0x0F, 0x05,
+            0x48, 0x8D, 0x35, 0x00, 0x00, 0x00, 0x00, // lea rsi, ds:[rip+message]
+            0xBF, 0x01, 0x00, 0x00, 0x00,             // mov edi, 0x01
+            0xBA, 0x00, 0x00, 0x00, 0x00,             // mov edx, messageLength
+            0xB8, 0x00, 0x00, 0x00, 0x00,             // mov eax, kSysWrite
+            0x0F, 0x05,                               // syscall
+            0xB8, 0x00, 0x00, 0x00, 0x00,             // mov eax, kSysExit
+            0xBF, 0x2A, 0x00, 0x00, 0x00,             // mov edi, 0x2A
+            0x0F, 0x05,                               // syscall
         };
 
         constexpr std::size_t kLeaLength = 7;
         const auto displacement = static_cast<std::int32_t>(code.size() - kLeaLength);
         std::memcpy(code.data() + 3, &displacement, sizeof(displacement));
+
+        code[13] = messageLength;
+        code[18] = static_cast<std::uint8_t>(kSysWrite);
+        code[25] = static_cast<std::uint8_t>(kSysExit);
 
         code.insert(code.end(), kMessage.begin(), kMessage.end());
         return code;
@@ -71,7 +75,8 @@ namespace
                 const auto length = readReg(ctx, tid, x86::rdx);
 
                 std::string text(length, '\0');
-                if (auto status = ctx.readMem(buffer, std::span<std::byte>(reinterpret_cast<std::byte*>(text.data()), text.size()));
+                if (auto status = ctx.readMem(
+                        buffer, std::span<std::byte>(reinterpret_cast<std::byte*>(text.data()), text.size()));
                     status != StatusCode::success)
                 {
                     return status;
@@ -94,7 +99,7 @@ namespace
         ctx.setRegValue(tid, x86::rip, ip + 2);
         return StatusCode::success;
     }
-}
+} // namespace
 
 int main()
 {

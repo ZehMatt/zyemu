@@ -230,7 +230,7 @@ namespace zyemu::models
             { 0x80000026, 0x00000003, false, { 0x00000005, 0x00000020, 0x00000403, 0x00000000 } },
         };
 
-    }
+    } // namespace
 
     const CpuidTable kCpuidTables[kModelCount] = {
         { kCpuidIntelNehalem, 0x0000000B, 0x80000008, CpuidOutOfRange::highestBasic },

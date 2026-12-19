@@ -1,5 +1,5 @@
-#include "testing.hpp"
 #include "memory.hpp"
+#include "testing.hpp"
 
 #include <zyemu/zyemu.hpp>
 
@@ -8,7 +8,10 @@ namespace zyemu::tests
     TEST(EmulationTests, testMemoryRead)
     {
         constexpr std::uint8_t kTestShellCode[] = {
-            0x48, 0x8B, 0x04, 0x24, // mov rax, qword ptr ss:[rsp]
+            0x48,
+            0x8B,
+            0x04,
+            0x24, // mov rax, qword ptr ss:[rsp]
         };
 
         std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));
@@ -43,7 +46,10 @@ namespace zyemu::tests
     TEST(EmulationTests, testMemoryReadInvalid)
     {
         constexpr std::uint8_t kTestShellCode[] = {
-            0x48, 0x8B, 0x04, 0x24, // mov rax, qword ptr ss:[rsp]
+            0x48,
+            0x8B,
+            0x04,
+            0x24, // mov rax, qword ptr ss:[rsp]
         };
 
         std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));
@@ -78,7 +84,10 @@ namespace zyemu::tests
     TEST(EmulationTests, testMemoryWrite)
     {
         constexpr std::uint8_t kTestShellCode[] = {
-            0x48, 0x89, 0x04, 0x24, // mov qword ptr ss:[rsp], rax
+            0x48,
+            0x89,
+            0x04,
+            0x24, // mov qword ptr ss:[rsp], rax
         };
 
         std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));
@@ -120,7 +129,10 @@ namespace zyemu::tests
     TEST(EmulationTests, testMemoryReadWrite)
     {
         constexpr std::uint8_t kTestShellCode[] = {
-            0x48, 0x01, 0x04, 0x24, // add qword ptr ss:[rsp], rax
+            0x48,
+            0x01,
+            0x04,
+            0x24, // add qword ptr ss:[rsp], rax
         };
 
         std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));

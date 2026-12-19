@@ -374,8 +374,8 @@ namespace zyemu::tests
         }
 
         std::optional<std::string> runRow(
-            Worker& worker, zyemu::ThreadId tid, const Encoding& enc, const std::vector<RawData>& pool,
-            const IndexList& inIdx, const IndexList& outIdx, std::optional<zyemu::StatusCode> expectedException)
+            Worker& worker, zyemu::ThreadId tid, const Encoding& enc, const std::vector<RawData>& pool, const IndexList& inIdx,
+            const IndexList& outIdx, std::optional<zyemu::StatusCode> expectedException)
         {
             auto& ctx = worker.ctx;
 
@@ -401,7 +401,8 @@ namespace zyemu::tests
                     {
                         RawData zeroData(size, std::byte{});
                         if (auto status = ctx.setRegData(tid, loc.reg, zeroData); status != zyemu::StatusCode::success)
-                            return std::format("clear {} failed, status {}", locationName(loc), static_cast<std::uint32_t>(status));
+                            return std::format(
+                                "clear {} failed, status {}", locationName(loc), static_cast<std::uint32_t>(status));
                     }
                 }
             }
@@ -671,8 +672,8 @@ namespace zyemu::tests
                         { reinterpret_cast<const std::uint8_t*>(enc.bytes.data()), enc.bytes.size() }, legacyBytes);
                     if (legacyLength != 0)
                     {
-                        decoded = ZYAN_SUCCESS(ZydisDecoderDecodeFull(
-                            &worker.decoder, legacyBytes.data(), legacyLength, &instruction, operands));
+                        decoded = ZYAN_SUCCESS(
+                            ZydisDecoderDecodeFull(&worker.decoder, legacyBytes.data(), legacyLength, &instruction, operands));
                     }
                 }
 
@@ -752,7 +753,7 @@ namespace zyemu::tests
             return result;
         }
 
-    }
+    } // namespace
 
     std::optional<CpuModel> getModelForCpuDirectory(std::string_view directory)
     {
@@ -812,9 +813,8 @@ namespace zyemu::tests
         const auto cpuDirectory = options.cpuDirectory.empty() ? std::string(kDefaultCpuDirectory) : options.cpuDirectory;
         const auto directory = getTestDataRoot() / cpuDirectory;
         const auto directoryName = directory.string();
-        const auto model = options.model != CpuModel::host
-            ? options.model
-            : getModelForCpuDirectory(cpuDirectory).value_or(CpuModel::host);
+        const auto model = options.model != CpuModel::host ? options.model
+                                                           : getModelForCpuDirectory(cpuDirectory).value_or(CpuModel::host);
 
         std::error_code ec;
         for (const auto& entry : std::filesystem::directory_iterator(directory, ec))
@@ -911,4 +911,4 @@ namespace zyemu::tests
         return failedFiles == 0 ? 0 : 1;
     }
 
-}
+} // namespace zyemu::tests

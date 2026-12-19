@@ -1,8 +1,8 @@
 #include <Zydis/Zydis.h>
 #include <array>
 #include <cstdint>
-#include <iostream>
 #include <format>
+#include <iostream>
 #include <zyemu/zyemu.hpp>
 
 namespace
@@ -12,13 +12,13 @@ namespace
     constexpr std::size_t kStackSize = 0x10000;
 
     constexpr auto kCode = std::to_array<std::uint8_t>({
-        0xB8, 0x0A, 0x00, 0x00, 0x00,
-        0xB9, 0x20, 0x00, 0x00, 0x00,
-        0x01, 0xC8,
-        0x50,
-        0x5B,
-        0x48, 0x6B, 0xDB, 0x03,
-        0x48, 0x8D, 0x0C, 0x18,
+        0xB8, 0x0A, 0x00, 0x00, 0x00, // mov eax, 0x0A
+        0xB9, 0x20, 0x00, 0x00, 0x00, // mov ecx, 0x20
+        0x01, 0xC8,                   // add eax, ecx
+        0x50,                         // push rax
+        0x5B,                         // pop rbx
+        0x48, 0x6B, 0xDB, 0x03,       // imul rbx, rbx, 0x03
+        0x48, 0x8D, 0x0C, 0x18,       // lea rcx, ds:[rax+rbx*1]
     });
 
     std::string disassemble(zyemu::Context& ctx, std::uint64_t address)
@@ -40,7 +40,7 @@ namespace
         ctx.getRegValue(tid, reg, value);
         return value;
     }
-}
+} // namespace
 
 int main()
 {

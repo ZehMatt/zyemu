@@ -1,7 +1,6 @@
 #pragma once
 
 #include "hashmap.hpp"
-#include "platform.hpp"
 
 #include <Zydis/Decoder.h>
 #include <array>
@@ -10,6 +9,7 @@
 #include <sfl/map.hpp>
 #include <sfl/segmented_vector.hpp>
 #include <sfl/small_vector.hpp>
+#include <zyemu/platform.hpp>
 #include <zyemu/types.hpp>
 
 namespace zyemu

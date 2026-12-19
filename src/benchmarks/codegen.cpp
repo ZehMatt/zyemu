@@ -79,4 +79,4 @@ namespace zyemu::benchmarks
     }
     BENCHMARK(BM_Codegen_Movsb);
 
-}
+} // namespace zyemu::benchmarks

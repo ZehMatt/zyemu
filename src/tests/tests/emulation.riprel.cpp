@@ -50,12 +50,13 @@ namespace zyemu::tests
             return static_cast<std::int32_t>(static_cast<std::int64_t>(target - nextIp));
         }
 
-        template<std::size_t N> std::array<std::uint8_t, N> withDisp(std::array<std::uint8_t, N> code, std::size_t offset, std::int32_t disp)
+        template<std::size_t N>
+        std::array<std::uint8_t, N> withDisp(std::array<std::uint8_t, N> code, std::size_t offset, std::int32_t disp)
         {
             std::memcpy(code.data() + offset, &disp, sizeof(disp));
             return code;
         }
-    }
+    } // namespace
 
     TEST(RipRelativeTests, lea64Above2GB)
     {
@@ -144,4 +145,4 @@ namespace zyemu::tests
         ASSERT_EQ(m.run(code), StatusCode::exceptionPageFault);
         ASSERT_EQ(m.reg(x86::rip), kCodeBase);
     }
-}
+} // namespace zyemu::tests

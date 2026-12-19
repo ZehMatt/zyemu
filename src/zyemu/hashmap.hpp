@@ -25,7 +25,7 @@ namespace zyemu::detail
             return static_cast<std::size_t>(mix_hash(static_cast<std::uint64_t>(key)));
         }
     };
-}
+} // namespace zyemu::detail
 
 namespace zyemu
 {
@@ -446,4 +446,4 @@ namespace zyemu
             release_spare();
         }
     };
-}
+} // namespace zyemu

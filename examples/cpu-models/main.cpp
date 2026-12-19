@@ -31,10 +31,10 @@ namespace
         { zyemu::CpuModel::amdZen4, "amdZen4" },
     } };
 
-    constexpr auto kCpuid = std::to_array<std::uint8_t>({ 0x0F, 0xA2 });
-    constexpr auto kMulEcx = std::to_array<std::uint8_t>({ 0xF7, 0xE1 });
-    constexpr auto kBsfEaxEcx = std::to_array<std::uint8_t>({ 0x0F, 0xBC, 0xC1 });
-    constexpr auto kAndnEaxEcxEdx = std::to_array<std::uint8_t>({ 0xC4, 0xE2, 0x70, 0xF2, 0xC2 });
+    constexpr auto kCpuid = std::to_array<std::uint8_t>({ 0x0F, 0xA2 });                           // cpuid
+    constexpr auto kMulEcx = std::to_array<std::uint8_t>({ 0xF7, 0xE1 });                          // mul ecx
+    constexpr auto kBsfEaxEcx = std::to_array<std::uint8_t>({ 0x0F, 0xBC, 0xC1 });                 // bsf eax, ecx
+    constexpr auto kAndnEaxEcxEdx = std::to_array<std::uint8_t>({ 0xC4, 0xE2, 0x70, 0xF2, 0xC2 }); // andn eax, ecx, edx
 
     std::string toString(zyemu::StatusCode status)
     {
@@ -145,7 +145,7 @@ namespace
         brand.erase(0, brand.find_first_not_of(' '));
         return brand;
     }
-}
+} // namespace
 
 int main()
 {

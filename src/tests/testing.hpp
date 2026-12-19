@@ -165,21 +165,21 @@ namespace zyemu::tests::testing
         return names;
     }
 
-}
+} // namespace zyemu::tests::testing
 
 #define ZYEMU_TEST_NAME_(suite, name) suite##_##name
 
-#define TEST(suite, name)                                                                                                     \
-    static void ZYEMU_TEST_NAME_(suite, name)();                                                                              \
-    static const bool ZYEMU_TEST_NAME_(suite, name##_registered) =                                                           \
-        ::zyemu::tests::testing::registerTest(#suite "." #name, &ZYEMU_TEST_NAME_(suite, name));                              \
+#define TEST(suite, name)                                                                                                      \
+    static void ZYEMU_TEST_NAME_(suite, name)();                                                                               \
+    static const bool ZYEMU_TEST_NAME_(suite, name##_registered) = ::zyemu::tests::testing::registerTest(                      \
+        #suite "." #name, &ZYEMU_TEST_NAME_(suite, name));                                                                     \
     static void ZYEMU_TEST_NAME_(suite, name)()
 
-#define ASSERT_EQ(a, b)                                                                                                       \
-    switch (0)                                                                                                                \
-    case 0:                                                                                                                   \
-    default:                                                                                                                  \
-        if (auto zyemuCheck = ::zyemu::tests::testing::checkEq((a), (b), #a, #b, __FILE__, __LINE__); zyemuCheck.passed)      \
-            ;                                                                                                                 \
-        else                                                                                                                  \
+#define ASSERT_EQ(a, b)                                                                                                        \
+    switch (0)                                                                                                                 \
+    case 0:                                                                                                                    \
+    default:                                                                                                                   \
+        if (auto zyemuCheck = ::zyemu::tests::testing::checkEq((a), (b), #a, #b, __FILE__, __LINE__); zyemuCheck.passed)       \
+            ;                                                                                                                  \
+        else                                                                                                                   \
             return ::zyemu::tests::testing::FailureReporter{} & ::zyemu::tests::testing::FailureMessage(zyemuCheck.message)
