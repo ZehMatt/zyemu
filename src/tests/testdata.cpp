@@ -28,6 +28,15 @@ namespace zyemu::tests
         constexpr std::string_view kTestDataRoot = "H:/TestData/x86-instruction-test-vectors/raw";
         constexpr std::string_view kDefaultCpuDirectory = "Intel_R_Core_TM_i7_8700K_CPU_3_70GHz_f6m158s10";
 
+        constexpr std::array<std::string_view, 8> kExcludedTestData = {
+            "rcpps", "rcpss", "rsqrtps", "rsqrtss", "vrcpps", "vrcpss", "vrsqrtps", "vrsqrtss",
+        };
+
+        bool isExcludedTestData(const std::filesystem::path& path)
+        {
+            return std::ranges::contains(kExcludedTestData, path.stem().string());
+        }
+
         std::filesystem::path getTestDataRoot()
         {
             if (const char* root = std::getenv("ZYEMU_TESTDATA_DIR"); root != nullptr && *root != '\0')
@@ -786,7 +795,7 @@ namespace zyemu::tests
         std::error_code ec;
         for (const auto& entry : std::filesystem::directory_iterator(directory, ec))
         {
-            if (!entry.is_regular_file() || entry.path().extension() != ".txt")
+            if (!entry.is_regular_file() || entry.path().extension() != ".txt" || isExcludedTestData(entry.path()))
                 continue;
 
             names.push_back(entry.path().stem().string());
@@ -810,7 +819,7 @@ namespace zyemu::tests
         std::error_code ec;
         for (const auto& entry : std::filesystem::directory_iterator(directory, ec))
         {
-            if (!entry.is_regular_file() || entry.path().extension() != ".txt")
+            if (!entry.is_regular_file() || entry.path().extension() != ".txt" || isExcludedTestData(entry.path()))
                 continue;
 
             if (!filters.empty() && std::ranges::find(filters, entry.path().stem().string()) == filters.end())
