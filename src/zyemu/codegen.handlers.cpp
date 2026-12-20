@@ -2696,7 +2696,7 @@ namespace zyemu::codegen
 
     static constexpr auto kBodyHandlers = std::invoke([]() {
         //
-        std::array<BodyGeneratorHandler, ZYDIS_MNEMONIC_MAX_VALUE> handlers{};
+        std::array<BodyGeneratorHandler, ZYDIS_MNEMONIC_MAX_VALUE + 1> handlers{};
 
         // By default we use the generic handler.
         std::ranges::fill(handlers, generateHandlerGeneric);
@@ -2798,7 +2798,7 @@ namespace zyemu::codegen
 
     BodyGeneratorHandler getBodyGenerator(ZydisMnemonic mnemonic)
     {
-        if (mnemonic < ZYDIS_MNEMONIC_MAX_VALUE)
+        if (mnemonic <= ZYDIS_MNEMONIC_MAX_VALUE)
         {
             return kBodyHandlers[static_cast<std::size_t>(mnemonic)];
         }
