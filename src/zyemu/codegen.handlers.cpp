@@ -375,6 +375,8 @@ namespace zyemu::codegen
 
         const auto ctxFlagsInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RFLAGS);
         ar.push(x86::qword_ptr(baseReg, ctxFlagsInfo.offset));
+        // Guest single-stepping must not enable traps in the host JIT.
+        ar.and_(x86::dword_ptr(x86::rsp, 0), Imm(static_cast<std::int32_t>(~ZYDIS_CPUFLAG_TF)));
         ar.popfq();
     }
 
@@ -387,7 +389,14 @@ namespace zyemu::codegen
         const auto baseReg = state.regCtx;
 
         const auto ctxFlagsInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RFLAGS);
+        constexpr std::int32_t kTrapFlag = ZYDIS_CPUFLAG_TF;
+        const auto noTrap = ar.createLabel();
         ar.pushfq();
+        // Merge the original guest TF into the captured arithmetic result.
+        ar.test(x86::dword_ptr(baseReg, ctxFlagsInfo.offset), Imm(kTrapFlag));
+        ar.jz(noTrap);
+        ar.or_(x86::dword_ptr(x86::rsp, 0), Imm(kTrapFlag));
+        ar.bind(noTrap);
         ar.pop(x86::qword_ptr(baseReg, ctxFlagsInfo.offset));
     }
 

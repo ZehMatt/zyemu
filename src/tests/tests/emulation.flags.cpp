@@ -5,6 +5,27 @@
 
 namespace zyemu::tests
 {
+    TEST(EmulationTests, testGuestTrapFlagIsolation)
+    {
+        constexpr std::uint8_t kTestShellCode[] = { 0xFF, 0xC0 }; // inc eax
+        std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));
+
+        zyemu::Context ctx{};
+        ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64);
+        ctx.setMemReadHandler(memory::readHandler, nullptr);
+        const auto thread = ctx.createThread();
+        ASSERT_EQ(ctx.setRegValue(thread, x86::rip, memory::kShellCodeBaseAddress), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(thread, x86::rax, std::uint64_t{ 0xFFFFFFFF }), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(thread, x86::rflags, std::uint64_t{ 0x303 }), StatusCode::success);
+
+        ASSERT_EQ(ctx.step(thread), StatusCode::success);
+        std::uint64_t value{};
+        ASSERT_EQ(ctx.getRegValue(thread, x86::rax, value), StatusCode::success);
+        ASSERT_EQ(value, 0);
+        ASSERT_EQ(ctx.getRegValue(thread, x86::rflags, value), StatusCode::success);
+        ASSERT_EQ(value & 0x141, 0x141); // Preserve TF and CF, set ZF.
+    }
+
     TEST(EmulationTests, testPushfq)
     {
         constexpr std::uint8_t kTestShellCode[] = {
