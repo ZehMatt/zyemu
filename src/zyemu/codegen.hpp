@@ -187,6 +187,7 @@ namespace zyemu::codegen
 
     Result<Reg> allocateGpReg(GeneratorState& state, Reg preferredReg = {});
     Result<Reg> allocateSimdReg(GeneratorState& state, Reg preferredReg = {});
+    void releaseGpReg(GeneratorState& state, Reg reg);
 
     Result<detail::CodeCacheFunc> generate(
         detail::CPUState* state, std::uint64_t rip, const detail::InstructionData& instrData);

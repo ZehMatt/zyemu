@@ -94,6 +94,7 @@ if(ZYEMU_BUILD_TESTS)
 		"src/tests/tests/emulation.flags.cpp"
 		"src/tests/tests/emulation.memory.cpp"
 		"src/tests/tests/emulation.riprel.cpp"
+		"src/tests/tests/emulation.singlestep.cpp"
 		"src/tests/tests/memory.hpp"
 		"src/tests/tests/memory.pages.cpp"
 		"src/tests/tests/registers.cpp"

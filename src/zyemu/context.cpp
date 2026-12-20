@@ -350,6 +350,15 @@ namespace zyemu
         return StatusCode::invalidInstruction;
     }
 
+    static StatusCode completeStep(StatusCode status, bool singleStep)
+    {
+        if (status == StatusCode::success && singleStep)
+        {
+            return StatusCode::exceptionSingleStep;
+        }
+        return status;
+    }
+
     StatusCode Context::step(ThreadId tid)
     {
         auto* th = getThread(state, tid);
@@ -361,6 +370,7 @@ namespace zyemu
         auto& ctx = th->context;
 
         const auto rip = ctx.rip;
+        const bool singleStep = (ctx.flags & ZYDIS_CPUFLAG_TF) != 0;
 
         // Check for existing code cache entry.
         if (const auto* cacheEntry = state->cacheEntries.find(rip); cacheEntry != nullptr)
@@ -378,11 +388,11 @@ namespace zyemu
             {
                 if (const auto& instrHook = state->instrHooks[cacheEntry->mnemonic]; instrHook.callback != nullptr)
                 {
-                    return instrHook.callback(*this, tid, rip, instrHook.userData);
+                    return completeStep(instrHook.callback(*this, tid, rip, instrHook.userData), singleStep);
                 }
 
                 const auto& func = cacheEntry->func;
-                return func(&ctx);
+                return completeStep(func(&ctx), singleStep);
             }
         }
 
@@ -395,7 +405,7 @@ namespace zyemu
         // Call instruction hook if any.
         if (const auto& instrHook = state->instrHooks[instrDataRes->second]; instrHook.callback != nullptr)
         {
-            return instrHook.callback(*this, tid, rip, instrHook.userData);
+            return completeStep(instrHook.callback(*this, tid, rip, instrHook.userData), singleStep);
         }
 
         // Generate code cache entry
@@ -411,7 +421,7 @@ namespace zyemu
             return execRes;
         }
 
-        return StatusCode::success;
+        return completeStep(StatusCode::success, singleStep);
     }
 
     StatusCode Context::mapMemory(std::uint64_t address, std::size_t size, MemoryProtection protection)

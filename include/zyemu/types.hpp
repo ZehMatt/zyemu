@@ -51,6 +51,7 @@ namespace zyemu
         exceptionGeneralProtection,
         exceptionPageFault,
         exceptionInvalidOpcode,
+        exceptionSingleStep,
     };
 
     inline std::ostream& operator<<(std::ostream& os, const StatusCode& status)
@@ -164,6 +165,9 @@ namespace zyemu
                 break;
             case StatusCode::exceptionInvalidOpcode:
                 os << "StatusCode::exceptionInvalidOpcode";
+                break;
+            case StatusCode::exceptionSingleStep:
+                os << "StatusCode::exceptionSingleStep";
                 break;
             default:
                 assert(false);

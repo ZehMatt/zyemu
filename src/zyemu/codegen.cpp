@@ -261,6 +261,14 @@ namespace zyemu::codegen
         return { res };
     }
 
+    void releaseGpReg(GeneratorState& state, Reg reg)
+    {
+        if (reg.isValid())
+        {
+            state.freeGpRegs.push_back(x86::changeRegSize(reg, 64));
+        }
+    }
+
     static bool handlerCallsOut(CpuModel cpuModel, const DecodedInstruction& instr)
     {
         switch (instr.decoded.mnemonic)
@@ -380,7 +388,8 @@ namespace zyemu::codegen
             if (!state.callsOut)
             {
                 preferredCtx = {};
-                for (const Reg candidate : { Reg{ x86::rcx }, Reg{ x86::rdx }, Reg{ x86::r8 }, Reg{ x86::r9 }, Reg{ x86::r10 }, Reg{ x86::r11 } })
+                for (const Reg candidate :
+                     { Reg{ x86::rcx }, Reg{ x86::rdx }, Reg{ x86::r8 }, Reg{ x86::r9 }, Reg{ x86::r10 }, Reg{ x86::r11 } })
                 {
                     if (!fixedRegs.contains(candidate))
                     {
@@ -400,8 +409,7 @@ namespace zyemu::codegen
             }
         }
 
-        state.needsFrame = state.callsOut || usesX87State(instr) || usesMxcsr(instr)
-            || isFxsaveFamily(instr.decoded.mnemonic);
+        state.needsFrame = state.callsOut || usesX87State(instr) || usesMxcsr(instr) || isFxsaveFamily(instr.decoded.mnemonic);
 
         // Allocate the frame register.
         if (state.needsFrame)

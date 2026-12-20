@@ -365,6 +365,8 @@ namespace zyemu::codegen
         return Operand{ bufferMem };
     }
 
+    constexpr std::uint32_t kGuestOnlyFlags = ZYDIS_CPUFLAG_TF | ZYDIS_CPUFLAG_AC;
+
     static void loadReadFlags(GeneratorState& state, const DecodedInstruction& instr)
     {
         if (instr.flagsRead == 0 && instr.flagsModified == 0)
@@ -375,20 +377,33 @@ namespace zyemu::codegen
 
         const auto ctxFlagsInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RFLAGS);
         ar.push(x86::qword_ptr(baseReg, ctxFlagsInfo.offset));
+        ar.and_(x86::qword_ptr(x86::rsp), Imm(static_cast<std::int32_t>(~kGuestOnlyFlags)));
         ar.popfq();
     }
 
-    static void storeModifiedFlags(GeneratorState& state, const DecodedInstruction& instr)
+    static StatusCode storeModifiedFlags(GeneratorState& state, const DecodedInstruction& instr)
     {
         if (instr.flagsModified == 0)
-            return;
+            return StatusCode::success;
 
         auto& ar = state.assembler;
         const auto baseReg = state.regCtx;
 
+        auto regHostFlags = allocateGpReg(state);
+        if (regHostFlags.hasError())
+        {
+            return regHostFlags.getError();
+        }
+
         const auto ctxFlagsInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RFLAGS);
+        const auto flagsMem = x86::qword_ptr(baseReg, ctxFlagsInfo.offset);
         ar.pushfq();
-        ar.pop(x86::qword_ptr(baseReg, ctxFlagsInfo.offset));
+        ar.pop(*regHostFlags);
+        ar.and_(flagsMem, Imm(static_cast<std::int32_t>(kGuestOnlyFlags)));
+        ar.or_(flagsMem, *regHostFlags);
+
+        releaseGpReg(state, *regHostFlags);
+        return StatusCode::success;
     }
 
     static std::int32_t getX87BufferOffset(const GeneratorState& state, std::int32_t bitSize)
@@ -737,14 +752,6 @@ namespace zyemu::codegen
             }
         }
         return StatusCode::noFreeRegisters;
-    }
-
-    static void releaseGpReg(GeneratorState& state, Reg reg)
-    {
-        if (reg.isValid())
-        {
-            state.freeGpRegs.push_back(x86::changeRegSize(reg, 64));
-        }
     }
 
     static void emitZeroExtend(x86::Assembler& ar, Reg dst, const Operand& src, std::int32_t bitSize)
@@ -1355,7 +1362,10 @@ namespace zyemu::codegen
         }
 
         // Synchronize flags output.
-        storeModifiedFlags(state, instr);
+        if (auto status = storeModifiedFlags(state, instr); status != StatusCode::success)
+        {
+            return status;
+        }
 
         if (fixup != nullptr)
         {
@@ -2303,7 +2313,10 @@ namespace zyemu::codegen
         Instruction bitInstr{ instr.decoded.mnemonic, { regValueSized, regOffset } };
         copyGuestOperandInfo(state, instr, bitInstr);
         ar.emit(bitInstr);
-        storeModifiedFlags(state, instr);
+        if (auto status = storeModifiedFlags(state, instr); status != StatusCode::success)
+        {
+            return status;
+        }
 
         if (instr.decoded.mnemonic != ZYDIS_MNEMONIC_BT)
         {
@@ -2584,7 +2597,10 @@ namespace zyemu::codegen
 
         loadReadFlags(state, instr);
         ar.cmp(sizedTemp, getStringBufferMem(state, bitSize));
-        storeModifiedFlags(state, instr);
+        if (auto status = storeModifiedFlags(state, instr); status != StatusCode::success)
+        {
+            return status;
+        }
         ar.cld();
 
         adjustStringRegs(state, { regSi, regDi }, byteSize);
@@ -2627,7 +2643,10 @@ namespace zyemu::codegen
 
         loadReadFlags(state, instr);
         ar.cmp(sizedAx, getStringBufferMem(state, bitSize));
-        storeModifiedFlags(state, instr);
+        if (auto status = storeModifiedFlags(state, instr); status != StatusCode::success)
+        {
+            return status;
+        }
         ar.cld();
 
         adjustStringRegs(state, { regDi }, byteSize);
