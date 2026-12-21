@@ -117,8 +117,6 @@ namespace zyemu::codegen
             saveIfNeeded(x86::r9);
             saveIfNeeded(x86::r10);
             saveIfNeeded(x86::r11);
-            saveIfNeeded(state.regCtx);
-            saveIfNeeded(state.regStackFrame);
 
             if ((savedRegs.size() + (savedRax ? 1 : 0)) % 2 != 0)
             {
@@ -153,6 +151,46 @@ namespace zyemu::codegen
             }
         }
     };
+
+    static std::int32_t getFrameArea(GeneratorState& state, std::int32_t& area, std::int32_t size)
+    {
+        if (area < 0)
+        {
+            area = state.frameAreaSize;
+            state.frameAreaSize += (size + 15) & ~15;
+        }
+        return area;
+    }
+
+    static std::int32_t getMemoryRWArea(GeneratorState& state)
+    {
+        return getFrameArea(state, state.memoryRWArea, 256);
+    }
+
+    static std::int32_t getX87SaveArea(GeneratorState& state)
+    {
+        return getFrameArea(state, state.x87SaveArea, 128);
+    }
+
+    static std::int32_t getX87PointerArea(GeneratorState& state)
+    {
+        return getX87SaveArea(state) + static_cast<std::int32_t>(sizeof(detail::X87State));
+    }
+
+    static std::int32_t getX87BufferArea(GeneratorState& state)
+    {
+        return getFrameArea(state, state.x87BufferArea, 112);
+    }
+
+    static std::int32_t getMxcsrArea(GeneratorState& state)
+    {
+        return getFrameArea(state, state.mxcsrArea, 16);
+    }
+
+    static std::int32_t getFxBufferArea(GeneratorState& state)
+    {
+        return getFrameArea(state, state.fxBufferArea, 512);
+    }
 
     static Mem getAddressMem(const Mem& mem)
     {
@@ -194,7 +232,7 @@ namespace zyemu::codegen
 
         // Setup call parameters
         emitAddressCalc(ar, x86::rdx, memSrc);                                                // Address
-        ar.lea(x86::r8, x86::qword_ptr(regFrame, bufferOffset.value_or(state.memoryRWArea))); // Buffer
+        ar.lea(x86::r8, x86::qword_ptr(regFrame, bufferOffset ? *bufferOffset : getMemoryRWArea(state))); // Buffer
         ar.mov(x86::rcx, state.regCtx);                                                       // Context
         ar.mov(x86::r9, Imm(bitSize / 8));                                                    // Size in bytes
 
@@ -232,34 +270,34 @@ namespace zyemu::codegen
 
             if (reg.isGpFamily())
             {
-                ar.mov(x86::ptr(bitSize, regFrame, state.memoryRWArea), reg);
+                ar.mov(x86::ptr(bitSize, regFrame, getMemoryRWArea(state)), reg);
             }
             else if (reg.isXmm())
             {
                 if (bitSize <= 32)
                 {
-                    ar.movd(x86::dword_ptr(regFrame, state.memoryRWArea), reg);
+                    ar.movd(x86::dword_ptr(regFrame, getMemoryRWArea(state)), reg);
                 }
                 else if (bitSize <= 64)
                 {
-                    ar.movq(x86::qword_ptr(regFrame, state.memoryRWArea), reg);
+                    ar.movq(x86::qword_ptr(regFrame, getMemoryRWArea(state)), reg);
                 }
                 else
                 {
-                    ar.movups(x86::ptr(bitSize, regFrame, state.memoryRWArea), reg);
+                    ar.movups(x86::ptr(bitSize, regFrame, getMemoryRWArea(state)), reg);
                 }
             }
             else if (reg.isYmm())
             {
-                ar.vmovups(x86::ptr(bitSize, regFrame, state.memoryRWArea), reg);
+                ar.vmovups(x86::ptr(bitSize, regFrame, getMemoryRWArea(state)), reg);
             }
             else if (reg.isZmm())
             {
-                ar.vmovups(x86::ptr(bitSize, regFrame, state.memoryRWArea), x86::k0, reg);
+                ar.vmovups(x86::ptr(bitSize, regFrame, getMemoryRWArea(state)), x86::k0, reg);
             }
             else if (reg.isMmx())
             {
-                ar.movq(x86::ptr(bitSize, regFrame, state.memoryRWArea), reg);
+                ar.movq(x86::ptr(bitSize, regFrame, getMemoryRWArea(state)), reg);
             }
             else
             {
@@ -275,7 +313,7 @@ namespace zyemu::codegen
                 return tempReg.getError();
 
             ar.mov(*tempReg, imm);
-            ar.mov(x86::ptr(bitSize, regFrame, state.memoryRWArea), x86::changeRegSize(*tempReg, memDst.bitSize));
+            ar.mov(x86::ptr(bitSize, regFrame, getMemoryRWArea(state)), x86::changeRegSize(*tempReg, memDst.bitSize));
         }
         else if (std::holds_alternative<Mem>(src))
         {
@@ -286,7 +324,7 @@ namespace zyemu::codegen
                 return tempReg.getError();
 
             ar.mov(x86::changeRegSize(*tempReg, mem.bitSize), mem);
-            ar.mov(x86::ptr(bitSize, regFrame, state.memoryRWArea), x86::changeRegSize(*tempReg, memDst.bitSize));
+            ar.mov(x86::ptr(bitSize, regFrame, getMemoryRWArea(state)), x86::changeRegSize(*tempReg, memDst.bitSize));
         }
         else
         {
@@ -308,7 +346,7 @@ namespace zyemu::codegen
 
         // Setup call parameters
         emitAddressCalc(ar, x86::rdx, memDst);                                                // Address
-        ar.lea(x86::r8, x86::qword_ptr(regFrame, bufferOffset.value_or(state.memoryRWArea))); // Buffer
+        ar.lea(x86::r8, x86::qword_ptr(regFrame, bufferOffset ? *bufferOffset : getMemoryRWArea(state))); // Buffer
         ar.mov(x86::rcx, state.regCtx);                                                       // Context
         ar.mov(x86::r9, Imm(bitSize / 8));                                                    // Size in bytes
 
@@ -370,7 +408,7 @@ namespace zyemu::codegen
         // Return memory operand pointing to the buffer
         Mem bufferMem{};
         bufferMem.base = state.regStackFrame;
-        bufferMem.disp = state.memoryRWArea;
+        bufferMem.disp = getMemoryRWArea(state);
         bufferMem.bitSize = bitSize;
 
         return Operand{ bufferMem };
@@ -417,9 +455,9 @@ namespace zyemu::codegen
         return StatusCode::success;
     }
 
-    static std::int32_t getX87BufferOffset(const GeneratorState& state, std::int32_t bitSize)
+    static std::int32_t getX87BufferOffset(GeneratorState& state, std::int32_t bitSize)
     {
-        return bitSize > 80 ? state.x87BufferArea : state.memoryRWArea;
+        return bitSize > 80 ? getX87BufferArea(state) : getMemoryRWArea(state);
     }
 
     static StatusCode handleMemoryWrites(GeneratorState& state, const DecodedInstruction& instr)
@@ -431,7 +469,7 @@ namespace zyemu::codegen
                 ? performMemoryWrite(state, memDst, Operand{ regSrc }, memDst.bitSize)
                 : performBufferWrite(
                       state, memDst, memDst.bitSize,
-                      usesX87State(instr) ? getX87BufferOffset(state, memDst.bitSize) : state.memoryRWArea);
+                      usesX87State(instr) ? getX87BufferOffset(state, memDst.bitSize) : getMemoryRWArea(state));
             if (status != StatusCode::success)
                 return status;
         }
@@ -478,7 +516,7 @@ namespace zyemu::codegen
         auto& ar = state.assembler;
         const auto x87Offset = static_cast<std::int32_t>(offsetof(detail::ThreadContext, x87));
 
-        ar.fnsave(x86::ptr(kX87StateBitSize, state.regStackFrame, state.x87SaveArea));
+        ar.fnsave(x86::ptr(kX87StateBitSize, state.regStackFrame, getX87SaveArea(state)));
         ar.frstor(x86::ptr(kX87StateBitSize, state.regCtx, x87Offset));
     }
 
@@ -488,7 +526,7 @@ namespace zyemu::codegen
         const auto x87Offset = static_cast<std::int32_t>(offsetof(detail::ThreadContext, x87));
 
         ar.fnsave(x86::ptr(kX87StateBitSize, state.regCtx, x87Offset));
-        ar.frstor(x86::ptr(kX87StateBitSize, state.regStackFrame, state.x87SaveArea));
+        ar.frstor(x86::ptr(kX87StateBitSize, state.regStackFrame, getX87SaveArea(state)));
     }
 
     static constexpr std::int32_t kMxcsrOffset = static_cast<std::int32_t>(offsetof(detail::ThreadContext, mxcsr));
@@ -500,12 +538,12 @@ namespace zyemu::codegen
         auto& ar = state.assembler;
         const auto regTemp = x86::changeRegSize(state.regStatus, 32);
 
-        ar.stmxcsr(x86::dword_ptr(state.regStackFrame, state.mxcsrArea));
+        ar.stmxcsr(x86::dword_ptr(state.regStackFrame, getMxcsrArea(state)));
         ar.mov(regTemp, x86::dword_ptr(state.regCtx, kMxcsrOffset));
         ar.or_(regTemp, Imm(kMxcsrExceptionMasks));
         ar.and_(regTemp, Imm(~kMxcsrFlagsMask));
-        ar.mov(x86::dword_ptr(state.regStackFrame, state.mxcsrArea + 4), regTemp);
-        ar.ldmxcsr(x86::dword_ptr(state.regStackFrame, state.mxcsrArea + 4));
+        ar.mov(x86::dword_ptr(state.regStackFrame, getMxcsrArea(state) + 4), regTemp);
+        ar.ldmxcsr(x86::dword_ptr(state.regStackFrame, getMxcsrArea(state) + 4));
     }
 
     static void emitMxcsrStoreGuest(GeneratorState& state, Reg regTemp2, const Label& lblSimdError)
@@ -514,11 +552,11 @@ namespace zyemu::codegen
         const auto regTemp = x86::changeRegSize(state.regStatus, 32);
         const auto regTemp2Sized = x86::changeRegSize(regTemp2, 32);
 
-        ar.stmxcsr(x86::dword_ptr(state.regStackFrame, state.mxcsrArea + 4));
-        ar.ldmxcsr(x86::dword_ptr(state.regStackFrame, state.mxcsrArea));
+        ar.stmxcsr(x86::dword_ptr(state.regStackFrame, getMxcsrArea(state) + 4));
+        ar.ldmxcsr(x86::dword_ptr(state.regStackFrame, getMxcsrArea(state)));
 
         ar.pushfq();
-        ar.mov(regTemp, x86::dword_ptr(state.regStackFrame, state.mxcsrArea + 4));
+        ar.mov(regTemp, x86::dword_ptr(state.regStackFrame, getMxcsrArea(state) + 4));
         ar.and_(regTemp, Imm(kMxcsrFlagsMask));
         ar.or_(x86::dword_ptr(state.regCtx, kMxcsrOffset), regTemp);
         ar.mov(regTemp2Sized, x86::dword_ptr(state.regCtx, kMxcsrOffset));
@@ -547,9 +585,9 @@ namespace zyemu::codegen
         const auto regTemp = x86::changeRegSize(state.regStatus, 32);
 
         ar.mov(regTemp, x86::dword_ptr(state.regCtx, kX87InstrPointerOffset));
-        ar.mov(x86::dword_ptr(state.regStackFrame, state.x87PointerArea), regTemp);
+        ar.mov(x86::dword_ptr(state.regStackFrame, getX87PointerArea(state)), regTemp);
         ar.mov(regTemp, x86::dword_ptr(state.regCtx, kX87DataPointerOffset));
-        ar.mov(x86::dword_ptr(state.regStackFrame, state.x87PointerArea + 4), regTemp);
+        ar.mov(x86::dword_ptr(state.regStackFrame, getX87PointerArea(state) + 4), regTemp);
     }
 
     static void emitX87PatchGuestPointers(GeneratorState& state, const DecodedInstruction& instr)
@@ -565,7 +603,7 @@ namespace zyemu::codegen
 
         const auto lblSkipIp = ar.createLabel();
         ar.mov(regTemp32, x86::dword_ptr(state.regCtx, kX87InstrPointerOffset));
-        ar.cmp(regTemp32, x86::dword_ptr(state.regStackFrame, state.x87PointerArea));
+        ar.cmp(regTemp32, x86::dword_ptr(state.regStackFrame, getX87PointerArea(state)));
         ar.jz(lblSkipIp);
         ar.mov(regTemp64, x86::qword_ptr(state.regCtx, ctxIpInfo.offset));
         ar.mov(x86::dword_ptr(state.regCtx, kX87InstrPointerOffset), regTemp32);
@@ -591,7 +629,7 @@ namespace zyemu::codegen
 
             const auto lblSkipDp = ar.createLabel();
             ar.mov(regTemp32, x86::dword_ptr(state.regCtx, kX87DataPointerOffset));
-            ar.cmp(regTemp32, x86::dword_ptr(state.regStackFrame, state.x87PointerArea + 4));
+            ar.cmp(regTemp32, x86::dword_ptr(state.regStackFrame, getX87PointerArea(state) + 4));
             ar.jz(lblSkipDp);
             emitAddressCalc(ar, regTemp64, memOp);
             ar.mov(x86::dword_ptr(state.regCtx, kX87DataPointerOffset), regTemp32);
@@ -643,32 +681,32 @@ namespace zyemu::codegen
         {
             if (bitSize <= 32)
             {
-                ar.movd(reg, x86::dword_ptr(regFrame, state.memoryRWArea));
+                ar.movd(reg, x86::dword_ptr(regFrame, getMemoryRWArea(state)));
             }
             else if (bitSize <= 64)
             {
-                ar.movq(reg, x86::qword_ptr(regFrame, state.memoryRWArea));
+                ar.movq(reg, x86::qword_ptr(regFrame, getMemoryRWArea(state)));
             }
             else
             {
-                ar.movups(reg, x86::ptr(bitSize, regFrame, state.memoryRWArea));
+                ar.movups(reg, x86::ptr(bitSize, regFrame, getMemoryRWArea(state)));
             }
         }
         else if (reg.isYmm())
         {
-            ar.vmovups(reg, x86::ptr(bitSize, regFrame, state.memoryRWArea));
+            ar.vmovups(reg, x86::ptr(bitSize, regFrame, getMemoryRWArea(state)));
         }
         else if (reg.isZmm())
         {
-            ar.vmovups(reg, x86::k0, x86::ptr(bitSize, regFrame, state.memoryRWArea));
+            ar.vmovups(reg, x86::k0, x86::ptr(bitSize, regFrame, getMemoryRWArea(state)));
         }
         else if (reg.isMmx())
         {
-            ar.movq(reg, x86::ptr(bitSize, regFrame, state.memoryRWArea));
+            ar.movq(reg, x86::ptr(bitSize, regFrame, getMemoryRWArea(state)));
         }
         else
         {
-            ar.mov(reg, x86::ptr(bitSize, regFrame, state.memoryRWArea));
+            ar.mov(reg, x86::ptr(bitSize, regFrame, getMemoryRWArea(state)));
         }
     }
 
@@ -702,7 +740,7 @@ namespace zyemu::codegen
 
             if (usesX87State(instr) && op.mem.type != ZydisMemoryOperandType::ZYDIS_MEMOP_TYPE_AGEN)
             {
-                if (op.size > 80 && (state.x87BufferArea == 0 || op.size > kX87StateBitSize))
+                if (op.size > 80 && (!isX87Instruction(instr) || op.size > kX87StateBitSize))
                 {
                     return StatusCode::invalidInstruction;
                 }
@@ -751,7 +789,7 @@ namespace zyemu::codegen
                 else if (state.memRegs[operandIdx].isValid())
                 {
                     const auto opReg = getSubstituteReg(state.memRegs[operandIdx], op.size);
-                    ar.mov(opReg, x86::ptr(memOpSrc.bitSize, state.regStackFrame, state.memoryRWArea));
+                    ar.mov(opReg, x86::ptr(memOpSrc.bitSize, state.regStackFrame, getMemoryRWArea(state)));
                     return { opReg };
                 }
                 else
@@ -759,7 +797,7 @@ namespace zyemu::codegen
                     // Return memory operand pointing to buffer
                     Mem memSrc{};
                     memSrc.base = state.regStackFrame;
-                    memSrc.disp = state.memoryRWArea;
+                    memSrc.disp = getMemoryRWArea(state);
                     memSrc.bitSize = memOpSrc.bitSize;
                     return { memSrc };
                 }
@@ -780,7 +818,7 @@ namespace zyemu::codegen
 
                     Mem memDst{};
                     memDst.base = state.regStackFrame;
-                    memDst.disp = state.memoryRWArea;
+                    memDst.disp = getMemoryRWArea(state);
                     memDst.bitSize = memOpSrc.bitSize;
                     return { memDst };
                 }
@@ -2068,7 +2106,7 @@ namespace zyemu::codegen
         // Load from buffer to sized AX
         Mem bufferMem{};
         bufferMem.base = state.regStackFrame;
-        bufferMem.disp = state.memoryRWArea;
+        bufferMem.disp = getMemoryRWArea(state);
         bufferMem.bitSize = bitSize;
 
         ar.mov(sizedAx, bufferMem);
@@ -2232,7 +2270,7 @@ namespace zyemu::codegen
 
         const auto lblGp = ar.createLabel();
 
-        ar.mov(regTemp32, x86::dword_ptr(state.regStackFrame, state.memoryRWArea));
+        ar.mov(regTemp32, x86::dword_ptr(state.regStackFrame, getMemoryRWArea(state)));
         ar.test(regTemp32, Imm(~software::getMxcsrMask()));
         ar.jnz(lblGp);
         ar.mov(x86::dword_ptr(state.regCtx, kMxcsrOffset), regTemp32);
@@ -2280,7 +2318,7 @@ namespace zyemu::codegen
         callSave.saveRegsForCall();
 
         ar.mov(x86::rcx, state.regCtx);
-        ar.lea(x86::rdx, x86::qword_ptr(state.regStackFrame, state.fxBufferArea));
+        ar.lea(x86::rdx, x86::qword_ptr(state.regStackFrame, getFxBufferArea(state)));
         ar.mov(x86::r8, Imm(is64 ? 1 : 0));
 
         ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, -32));
@@ -2318,7 +2356,7 @@ namespace zyemu::codegen
 
         if (isRestore)
         {
-            if (auto status = performMemoryRead(state, mem, kAreaBitSize, state.fxBufferArea); status != StatusCode::success)
+            if (auto status = performMemoryRead(state, mem, kAreaBitSize, getFxBufferArea(state)); status != StatusCode::success)
             {
                 return status;
             }
@@ -2332,7 +2370,7 @@ namespace zyemu::codegen
         {
             emitFxCall(state, reinterpret_cast<const void*>(&software::fxsave), is64);
 
-            if (auto status = performBufferWrite(state, mem, kAreaBitSize, state.fxBufferArea); status != StatusCode::success)
+            if (auto status = performBufferWrite(state, mem, kAreaBitSize, getFxBufferArea(state)); status != StatusCode::success)
             {
                 return status;
             }
@@ -2408,7 +2446,7 @@ namespace zyemu::codegen
         }
 
         const auto regValueSized = x86::changeRegSize(*regValue, bitSize);
-        ar.mov(regValueSized, x86::ptr(bitSize, state.regStackFrame, state.memoryRWArea));
+        ar.mov(regValueSized, x86::ptr(bitSize, state.regStackFrame, getMemoryRWArea(state)));
 
         loadReadFlags(state, instr);
         Instruction bitInstr{ instr.decoded.mnemonic, { regValueSized, regOffset } };
@@ -2500,7 +2538,7 @@ namespace zyemu::codegen
                 return status;
             }
 
-            ar.mov(regValueSized, x86::ptr(bitSize, state.regStackFrame, state.memoryRWArea));
+            ar.mov(regValueSized, x86::ptr(bitSize, state.regStackFrame, getMemoryRWArea(state)));
 
             if (auto status = pushToStack(state, regValueSized, bitSize); status != StatusCode::success)
             {
@@ -2561,7 +2599,7 @@ namespace zyemu::codegen
     {
         Mem bufferMem{};
         bufferMem.base = state.regStackFrame;
-        bufferMem.disp = state.memoryRWArea;
+        bufferMem.disp = getMemoryRWArea(state);
         bufferMem.bitSize = bitSize;
         return bufferMem;
     }
@@ -2808,6 +2846,16 @@ namespace zyemu::codegen
 
         // Specific handlers.
         assignHandler(ZYDIS_MNEMONIC_NOP, generateHandlerNop);
+        assignHandler(ZYDIS_MNEMONIC_PREFETCH, generateHandlerNop);
+        assignHandler(ZYDIS_MNEMONIC_PREFETCHIT0, generateHandlerNop);
+        assignHandler(ZYDIS_MNEMONIC_PREFETCHIT1, generateHandlerNop);
+        assignHandler(ZYDIS_MNEMONIC_PREFETCHNTA, generateHandlerNop);
+        assignHandler(ZYDIS_MNEMONIC_PREFETCHRST2, generateHandlerNop);
+        assignHandler(ZYDIS_MNEMONIC_PREFETCHT0, generateHandlerNop);
+        assignHandler(ZYDIS_MNEMONIC_PREFETCHT1, generateHandlerNop);
+        assignHandler(ZYDIS_MNEMONIC_PREFETCHT2, generateHandlerNop);
+        assignHandler(ZYDIS_MNEMONIC_PREFETCHW, generateHandlerNop);
+        assignHandler(ZYDIS_MNEMONIC_PREFETCHWT1, generateHandlerNop);
         assignHandler(ZYDIS_MNEMONIC_DIV, generateHandlerDiv);
         assignHandler(ZYDIS_MNEMONIC_IDIV, generateHandlerIdiv);
 

@@ -152,6 +152,8 @@ namespace zyemu::codegen
         return regs;
     }
 
+    static constexpr std::array<Reg, 2> kReservedGpRegs = { x86::r12, x86::r13 };
+
     static StatusCode initFreeRegs(GeneratorState& state)
     {
         state.freeGpRegs.insert(state.freeGpRegs.end(), kAvailableGpRegs64.begin(), kAvailableGpRegs64.end());
@@ -269,34 +271,6 @@ namespace zyemu::codegen
         }
     }
 
-    static bool handlerCallsOut(CpuModel cpuModel, const DecodedInstruction& instr)
-    {
-        switch (instr.decoded.mnemonic)
-        {
-            case ZYDIS_MNEMONIC_IDIV:
-            case ZYDIS_MNEMONIC_FXSAVE:
-            case ZYDIS_MNEMONIC_FXSAVE64:
-            case ZYDIS_MNEMONIC_FXRSTOR:
-            case ZYDIS_MNEMONIC_FXRSTOR64:
-                return true;
-            case ZYDIS_MNEMONIC_CPUID:
-                return cpuModel != CpuModel::host;
-            default:
-                break;
-        }
-
-        for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
-        {
-            const auto& op = instr.operands[i];
-            if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.type != ZYDIS_MEMOP_TYPE_AGEN)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     static RegSet getFixedGuestRegs(ZydisMachineMode mode, const DecodedInstruction& instr)
     {
         bool usesGp8Hi = false;
@@ -349,32 +323,6 @@ namespace zyemu::codegen
         state.lblExit = state.assembler.createLabel();
         state.lblExitFailure = state.assembler.createLabel();
 
-        state.stackFrameSize = 256;
-        if (usesX87State(instr))
-        {
-            state.x87SaveArea = state.stackFrameSize;
-            state.x87PointerArea = state.x87SaveArea + sizeof(detail::X87State);
-            state.stackFrameSize += 128;
-
-            if (isX87Instruction(instr) && hasLargeX87MemoryOperand(instr))
-            {
-                state.x87BufferArea = state.stackFrameSize;
-                state.stackFrameSize += 112;
-            }
-        }
-
-        if (usesMxcsr(instr))
-        {
-            state.mxcsrArea = state.stackFrameSize;
-            state.stackFrameSize += 16;
-        }
-
-        if (isFxsaveFamily(instr.decoded.mnemonic))
-        {
-            state.fxBufferArea = state.stackFrameSize;
-            state.stackFrameSize += 512;
-        }
-
         if (auto res = initFreeRegs(state); res != StatusCode::success)
         {
             return res;
@@ -382,46 +330,12 @@ namespace zyemu::codegen
 
         const auto fixedRegs = getFixedGuestRegs(state.mode, instr);
 
-        // Allocate the context register.
+        state.regCtx = kVirtualCtxReg;
+        state.regStackFrame = kVirtualFrameReg;
+
+        for (const auto reg : kReservedGpRegs)
         {
-            Reg preferredCtx = x86::r12;
-            if (!state.callsOut)
-            {
-                preferredCtx = {};
-                for (const Reg candidate :
-                     { Reg{ x86::rcx }, Reg{ x86::rdx }, Reg{ x86::r8 }, Reg{ x86::r9 }, Reg{ x86::r10 }, Reg{ x86::r11 } })
-                {
-                    if (!fixedRegs.contains(candidate))
-                    {
-                        preferredCtx = candidate;
-                        break;
-                    }
-                }
-            }
-
-            if (auto reg = allocateGpReg(state, preferredCtx); reg.hasError())
-            {
-                return reg.getError();
-            }
-            else
-            {
-                state.regCtx = *reg;
-            }
-        }
-
-        state.needsFrame = state.callsOut || usesX87State(instr) || usesMxcsr(instr) || isFxsaveFamily(instr.decoded.mnemonic);
-
-        // Allocate the frame register.
-        if (state.needsFrame)
-        {
-            if (auto reg = allocateGpReg(state, x86::r13); reg.hasError())
-            {
-                return reg.getError();
-            }
-            else
-            {
-                state.regStackFrame = *reg;
-            }
+            state.freeGpRegs.erase(std::remove(state.freeGpRegs.begin(), state.freeGpRegs.end(), reg), state.freeGpRegs.end());
         }
 
         // Get the largest registers used.
@@ -614,6 +528,118 @@ namespace zyemu::codegen
         return resizedReg;
     }
 
+    static Reg getHostRoot(Reg reg)
+    {
+        switch (ZydisRegisterGetClass(reg.value))
+        {
+            case ZYDIS_REGCLASS_GPR8:
+            case ZYDIS_REGCLASS_GPR16:
+            case ZYDIS_REGCLASS_GPR32:
+            case ZYDIS_REGCLASS_GPR64:
+                return Reg{ ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64, reg.value) };
+            case ZYDIS_REGCLASS_XMM:
+            case ZYDIS_REGCLASS_YMM:
+            case ZYDIS_REGCLASS_ZMM:
+                return Reg{ ZydisRegisterEncode(ZYDIS_REGCLASS_XMM, ZydisRegisterGetId(reg.value)) };
+            default:
+                break;
+        }
+        return reg;
+    }
+
+    template<typename TFunc> static void forEachNodeReg(x86::Assembler::Nodes& nodes, TFunc&& func)
+    {
+        for (auto& node : nodes)
+        {
+            auto* instr = std::get_if<Instruction>(&node);
+            if (instr == nullptr)
+            {
+                continue;
+            }
+
+            for (auto& op : instr->operands)
+            {
+                if (auto* reg = std::get_if<Reg>(&op); reg != nullptr)
+                {
+                    func(*reg);
+                }
+                else if (auto* mem = std::get_if<Mem>(&op); mem != nullptr)
+                {
+                    func(mem->base);
+                    func(mem->index);
+                }
+            }
+        }
+    }
+
+    static StatusCode resolveVirtualRegs(GeneratorState& state)
+    {
+        auto& nodes = state.assembler.getNodes();
+
+        bool frameReferenced = false;
+        state.bodyRegs.reset();
+        forEachNodeReg(nodes, [&](Reg& reg) {
+            if (reg == kVirtualFrameReg)
+            {
+                frameReferenced = true;
+                return;
+            }
+            const auto root = getHostRoot(reg);
+            if (root.isValid() && root.value <= ZYDIS_REGISTER_MAX_VALUE)
+            {
+                state.bodyRegs.set(root.value);
+            }
+        });
+
+        state.callsOut = std::ranges::any_of(nodes, [](const x86::Assembler::Node& node) {
+            const auto* instr = std::get_if<Instruction>(&node);
+            return instr != nullptr && instr->mnemonic == ZYDIS_MNEMONIC_CALL;
+        });
+        state.needsFrame = state.callsOut || frameReferenced || state.frameAreaSize > 0;
+
+        constexpr std::array<Reg, 7> kVolatileOrder = { x86::rcx, x86::rdx, x86::r8, x86::r9, x86::r10, x86::r11, x86::rax };
+
+        const auto pickReg = [&](Reg reserved) -> Reg {
+            if (!state.callsOut)
+            {
+                for (const auto reg : kVolatileOrder)
+                {
+                    if (!state.usedGpRegs.contains(reg) && !state.bodyRegs.test(reg.value))
+                    {
+                        return reg;
+                    }
+                }
+            }
+            return reserved;
+        };
+
+        const auto regCtx = pickReg(kReservedGpRegs[0]);
+        state.usedGpRegs.insert(regCtx);
+
+        Reg regFrame{};
+        if (state.needsFrame)
+        {
+            regFrame = pickReg(kReservedGpRegs[1]);
+            state.usedGpRegs.insert(regFrame);
+        }
+
+        forEachNodeReg(nodes, [&](Reg& reg) {
+            if (reg == kVirtualCtxReg)
+            {
+                reg = regCtx;
+            }
+            else if (reg == kVirtualFrameReg)
+            {
+                reg = regFrame;
+            }
+        });
+
+        state.regCtx = regCtx;
+        state.regStackFrame = regFrame;
+
+        return StatusCode::success;
+    }
+
     static StatusCode generateEntry(GeneratorState& state, const DecodedInstruction& instr)
     {
         auto& ar = state.assembler;
@@ -642,8 +668,8 @@ namespace zyemu::codegen
 
         if (state.needsFrame)
         {
-            state.volatileRegArea = state.stackFrameSize;
-            state.stackFrameSize += (saveAreaSize + 15) & ~15;
+            state.volatileRegArea = state.frameAreaSize;
+            state.stackFrameSize = state.frameAreaSize + ((saveAreaSize + 15) & ~15);
         }
         else
         {
@@ -702,15 +728,17 @@ namespace zyemu::codegen
             }
         }
 
-        // Save the spill area offset.
-        state.memoryRWArea = savedOffset + 16;
-
         // rcx is the parameter holding the context pointer.
         ar.mov(state.regCtx, x86::rcx);
 
         // Synchronize virtual context into remapped registers.
         for (auto regIn : state.regsIn)
         {
+            if (state.regRemap.contains(regIn) && !state.bodyRegs.test(getHostRoot(state.regRemap[regIn]).value))
+            {
+                continue;
+            }
+
             if (regIn.isGpFamily())
             {
                 assert(state.regRemap.contains(regIn));
@@ -768,6 +796,11 @@ namespace zyemu::codegen
         {
             for (auto regOut : state.regsOut)
             {
+                if (state.regRemap.contains(regOut) && !state.bodyRegs.test(getHostRoot(state.regRemap[regOut]).value))
+                {
+                    continue;
+                }
+
                 if (regOut.isGpFamily())
                 {
                     assert(state.regRemap.contains(regOut));
@@ -905,6 +938,11 @@ namespace zyemu::codegen
 
         // Generate the body of the instruction handler.
         if (auto res = generateHandlerBody(state, instr); res != StatusCode::success)
+        {
+            return res;
+        }
+
+        if (auto res = resolveVirtualRegs(state); res != StatusCode::success)
         {
             return res;
         }
@@ -1115,7 +1153,6 @@ namespace zyemu::codegen
         // Generate instruction handler.
         GeneratorState state{};
         state.cpuModel = cpuModel;
-        state.callsOut = handlerCallsOut(cpuModel, *decoded);
         if (cpuModel != CpuModel::host)
         {
             detail::FlagFixup fixup{};

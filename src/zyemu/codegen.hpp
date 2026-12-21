@@ -5,6 +5,7 @@
 #include "registers.hpp"
 
 #include <Zydis/SharedTypes.h>
+#include <bitset>
 #include <optional>
 #include <sfl/static_flat_map.hpp>
 #include <sfl/static_flat_set.hpp>
@@ -14,6 +15,11 @@
 namespace zyemu::codegen
 {
     using RegSet = sfl::static_flat_set<Reg, 32>;
+
+    using RegBits = std::bitset<ZYDIS_REGISTER_MAX_VALUE + 1>;
+
+    inline constexpr Reg kVirtualCtxReg{ static_cast<ZydisRegister>(ZYDIS_REGISTER_MAX_VALUE + 1) };
+    inline constexpr Reg kVirtualFrameReg{ static_cast<ZydisRegister>(ZYDIS_REGISTER_MAX_VALUE + 2) };
 
     struct GeneratorState
     {
@@ -46,24 +52,26 @@ namespace zyemu::codegen
         RegSet regsIn{};
         RegSet regsOut{};
 
+        RegBits bodyRegs{};
+
+        std::int32_t frameAreaSize{};
+
         // Size of stack frame.
         std::int32_t stackFrameSize{};
 
         // Offset in stack where volatile regs are saved.
         std::int32_t volatileRegArea{};
 
-        // Offset of memory spill area, right after saved non-volatile registers.
-        std::int32_t memoryRWArea{};
+        // Offset of memory spill area.
+        std::int32_t memoryRWArea{ -1 };
 
-        std::int32_t x87SaveArea{};
+        std::int32_t x87SaveArea{ -1 };
 
-        std::int32_t x87PointerArea{};
+        std::int32_t x87BufferArea{ -1 };
 
-        std::int32_t x87BufferArea{};
+        std::int32_t mxcsrArea{ -1 };
 
-        std::int32_t mxcsrArea{};
-
-        std::int32_t fxBufferArea{};
+        std::int32_t fxBufferArea{ -1 };
 
         // Mapping from instruction to host.
         sfl::static_flat_map<Reg, Reg, 8> regRemap{};

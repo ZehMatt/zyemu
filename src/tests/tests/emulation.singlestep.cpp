@@ -64,6 +64,17 @@ namespace zyemu::tests
             return ctx.setRegValue(tid, x86::rip, ip + 1);
         }
 
+        void checkPrefetchIgnoresOperand(std::span<const std::uint8_t> code)
+        {
+            StepMachine m(code, kFlagsBase | kFlagZF);
+            m.setReg(x86::r9, 0);
+
+            ASSERT_EQ(m.step(), StatusCode::success);
+            ASSERT_EQ(m.reg(x86::rip), kCodeBase + code.size());
+            ASSERT_EQ(m.reg(x86::rflags), kFlagsBase | kFlagZF);
+            ASSERT_EQ(m.reg(x86::r9), 0u);
+        }
+
         void checkStore(std::span<const std::uint8_t> code, Reg source, std::size_t sourceOffset, std::size_t length)
         {
             constexpr std::size_t kWindowLead = 0x10;
@@ -399,6 +410,48 @@ namespace zyemu::tests
     {
         constexpr auto code = std::to_array<std::uint8_t>({ 0x0F, 0xC3, 0x44, 0x24, 0x60 });
         checkStore(code, x86::eax, 0, 4);
+    }
+
+    TEST(PrefetchTests, prefetchIgnoresUnmappedOperand)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x41, 0x0F, 0x0D, 0x01 });
+        checkPrefetchIgnoresOperand(code);
+    }
+
+    TEST(PrefetchTests, prefetchwIgnoresUnmappedOperand)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x41, 0x0F, 0x0D, 0x09 });
+        checkPrefetchIgnoresOperand(code);
+    }
+
+    TEST(PrefetchTests, prefetchwt1IgnoresUnmappedOperand)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x41, 0x0F, 0x0D, 0x11 });
+        checkPrefetchIgnoresOperand(code);
+    }
+
+    TEST(PrefetchTests, prefetchntaIgnoresUnmappedOperand)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x41, 0x0F, 0x18, 0x01 });
+        checkPrefetchIgnoresOperand(code);
+    }
+
+    TEST(PrefetchTests, prefetcht0IgnoresUnmappedOperand)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x41, 0x0F, 0x18, 0x09 });
+        checkPrefetchIgnoresOperand(code);
+    }
+
+    TEST(PrefetchTests, prefetcht1IgnoresUnmappedOperand)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x41, 0x0F, 0x18, 0x11 });
+        checkPrefetchIgnoresOperand(code);
+    }
+
+    TEST(PrefetchTests, prefetcht2IgnoresUnmappedOperand)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x41, 0x0F, 0x18, 0x19 });
+        checkPrefetchIgnoresOperand(code);
     }
 
 } // namespace zyemu::tests
