@@ -1241,6 +1241,16 @@ namespace zyemu::codegen
         }
     }
 
+    static StatusCode generateHandlerNop(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        // Multi-byte NOPs encode a ModRM operand but never access its value.
+        // Leave the normal entry/exit and instruction hooks in place.
+        const auto ip = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+        state.assembler.add(x86::qword_ptr(state.regCtx, ip.offset), Imm(instr.decoded.length));
+        state.assembler.mov(state.regStatus, Imm(StatusCode::success));
+        return StatusCode::success;
+    }
+
     static StatusCode generateHandlerGeneric(GeneratorState& state, const DecodedInstruction& instr)
     {
         auto& ar = state.assembler;
@@ -2706,6 +2716,7 @@ namespace zyemu::codegen
         };
 
         // Specific handlers.
+        assignHandler(ZYDIS_MNEMONIC_NOP, generateHandlerNop);
         assignHandler(ZYDIS_MNEMONIC_DIV, generateHandlerDiv);
         assignHandler(ZYDIS_MNEMONIC_IDIV, generateHandlerIdiv);
 

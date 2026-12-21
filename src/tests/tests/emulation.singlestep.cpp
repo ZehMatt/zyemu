@@ -84,6 +84,16 @@ namespace zyemu::tests
         ASSERT_EQ(m.reg(x86::rflags) & kFlagTF, kFlagTF);
     }
 
+    TEST(SingleStepTests, nopIgnoresUnmappedOperand)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x0F, 0x1F, 0x44, 0x00, 0x00 });
+        StepMachine m(code, kFlagsBase | kFlagZF);
+        m.setReg(x86::rax, 0);
+        ASSERT_EQ(m.step(), StatusCode::success);
+        ASSERT_EQ(m.reg(x86::rip), kCodeBase + code.size());
+        ASSERT_EQ(m.reg(x86::rflags), kFlagsBase | kFlagZF);
+    }
+
     TEST(SingleStepTests, trapFlagTrapsOnCachedInstruction)
     {
         constexpr auto code = std::to_array<std::uint8_t>({ 0x01, 0xD8 });
