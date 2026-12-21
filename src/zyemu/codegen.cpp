@@ -538,7 +538,9 @@ namespace zyemu::codegen
             const auto& op = instr.operands[i];
             if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.type != ZYDIS_MEMOP_TYPE_AGEN)
             {
-                if ((op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) || (usesGp8Hi && instr.operandKind[i] == OperandKind::Gp))
+                const bool readWrite =
+                    (op.actions & ZYDIS_OPERAND_ACTION_MASK_READ) != 0 && (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0;
+                if (readWrite || (usesGp8Hi && instr.operandKind[i] == OperandKind::Gp))
                 {
                     if (instr.operandKind[i] == OperandKind::Gp)
                     {

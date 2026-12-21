@@ -63,6 +63,37 @@ namespace zyemu::tests
         {
             return ctx.setRegValue(tid, x86::rip, ip + 1);
         }
+
+        void checkStore(std::span<const std::uint8_t> code, Reg source, std::size_t sourceOffset, std::size_t length)
+        {
+            constexpr std::size_t kWindowLead = 0x10;
+
+            StepMachine m(code, kFlagsBase);
+            const auto windowBase = m.reg(x86::rsp) + 0x60 - kWindowLead;
+
+            std::array<std::uint8_t, 32> value{};
+            for (std::size_t i = 0; i < value.size(); ++i)
+            {
+                value[i] = static_cast<std::uint8_t>(0x10 + i);
+            }
+            const auto regBytes = ZydisRegisterGetWidth(ZYDIS_MACHINE_MODE_LONG_64, source.value) / 8;
+            ASSERT_EQ(m.ctx.setRegData(m.tid, source, std::as_bytes(std::span{ value }).first(regBytes)), StatusCode::success);
+
+            std::array<std::uint8_t, 0x40> bytes{};
+            bytes.fill(0xA5);
+            ASSERT_EQ(m.ctx.writeMem(windowBase, bytes), StatusCode::success);
+
+            ASSERT_EQ(m.step(), StatusCode::success);
+            ASSERT_EQ(m.reg(x86::rip), kCodeBase + code.size());
+
+            ASSERT_EQ(m.ctx.readMem(windowBase, bytes), StatusCode::success);
+            for (std::size_t i = 0; i < bytes.size(); ++i)
+            {
+                const bool stored = i >= kWindowLead && i < kWindowLead + length;
+                const std::uint8_t expected = stored ? value[sourceOffset + i - kWindowLead] : std::uint8_t{ 0xA5 };
+                ASSERT_EQ(bytes[i], expected);
+            }
+        }
     } // namespace
 
     TEST(SingleStepTests, noTrapWithoutTrapFlag)
@@ -233,6 +264,141 @@ namespace zyemu::tests
 
         ASSERT_EQ(m.step(), StatusCode::exceptionSingleStep);
         ASSERT_EQ(m.reg(x86::rip), kCodeBase + 1);
+    }
+
+    TEST(SingleStepTests, scalarStoresPreserveAdjacentBytes)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>(
+            { 0xF2, 0x0F, 0x11, 0x44, 0x24, 0x60, 0xF3, 0x0F, 0x11, 0x44, 0x24, 0x68 });
+        StepMachine m(code, kFlagsBase | kFlagZF);
+        const auto address = m.reg(x86::rsp) + 0x60;
+        const std::array<std::uint64_t, 2> input{ 0x7FF0000087654321ULL, ~0ULL };
+        std::array<std::uint8_t, 16> bytes{};
+        bytes.fill(0xA5);
+        ASSERT_EQ(m.ctx.setRegValue(m.tid, x86::xmm0, input), StatusCode::success);
+        ASSERT_EQ(m.ctx.writeMem(address, bytes), StatusCode::success);
+        ASSERT_EQ(m.step(), StatusCode::success);
+        ASSERT_EQ(m.ctx.readMem(address, bytes), StatusCode::success);
+        ASSERT_EQ(bytes[8], 0xA5u);
+        ASSERT_EQ(m.step(), StatusCode::success);
+        ASSERT_EQ(m.reg(x86::rip), kCodeBase + code.size());
+        ASSERT_EQ(m.ctx.readMem(address, bytes), StatusCode::success);
+        for (std::size_t i = 0; i < bytes.size(); ++i)
+        {
+            const auto expected = i < 12 ? (input[0] >> ((i % 8) * 8)) & 0xFF : 0xA5;
+            ASSERT_EQ(bytes[i], expected);
+        }
+    }
+
+    TEST(SimdStoreTests, movqStoreXmm)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x66, 0x0F, 0xD6, 0x44, 0x24, 0x60 });
+        checkStore(code, x86::xmm0, 0, 8);
+    }
+
+    TEST(SimdStoreTests, movupsStoreXmm)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x0F, 0x11, 0x44, 0x24, 0x60 });
+        checkStore(code, x86::xmm0, 0, 16);
+    }
+
+    TEST(SimdStoreTests, vmovssStore)
+    {
+        if (!platform::supportsAVX())
+            return;
+
+        constexpr auto code = std::to_array<std::uint8_t>({ 0xC5, 0xFA, 0x11, 0x44, 0x24, 0x60 });
+        checkStore(code, x86::xmm0, 0, 4);
+    }
+
+    TEST(SimdStoreTests, vmovsdStore)
+    {
+        if (!platform::supportsAVX())
+            return;
+
+        constexpr auto code = std::to_array<std::uint8_t>({ 0xC5, 0xFB, 0x11, 0x44, 0x24, 0x60 });
+        checkStore(code, x86::xmm0, 0, 8);
+    }
+
+    TEST(SimdStoreTests, vmovupsStoreYmm)
+    {
+        if (!platform::supportsAVX())
+            return;
+
+        constexpr auto code = std::to_array<std::uint8_t>({ 0xC5, 0xFC, 0x11, 0x44, 0x24, 0x60 });
+        checkStore(code, x86::ymm0, 0, 32);
+    }
+
+    TEST(SimdStoreTests, movdStoreXmm)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x66, 0x0F, 0x7E, 0x44, 0x24, 0x60 });
+        checkStore(code, x86::xmm0, 0, 4);
+    }
+
+    TEST(SimdStoreTests, movqGprFormStoreXmm)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x66, 0x48, 0x0F, 0x7E, 0x44, 0x24, 0x60 });
+        checkStore(code, x86::xmm0, 0, 8);
+    }
+
+    TEST(SimdStoreTests, pextrbStore)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x66, 0x0F, 0x3A, 0x14, 0x44, 0x24, 0x60, 0x03 });
+        checkStore(code, x86::xmm0, 3, 1);
+    }
+
+    TEST(SimdStoreTests, pextrwStore)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x66, 0x0F, 0x3A, 0x15, 0x44, 0x24, 0x60, 0x01 });
+        checkStore(code, x86::xmm0, 2, 2);
+    }
+
+    TEST(SimdStoreTests, pextrdStore)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x66, 0x0F, 0x3A, 0x16, 0x44, 0x24, 0x60, 0x02 });
+        checkStore(code, x86::xmm0, 8, 4);
+    }
+
+    TEST(SimdStoreTests, pextrqStore)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x66, 0x48, 0x0F, 0x3A, 0x16, 0x44, 0x24, 0x60, 0x01 });
+        checkStore(code, x86::xmm0, 8, 8);
+    }
+
+    TEST(SimdStoreTests, extractpsStore)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x66, 0x0F, 0x3A, 0x17, 0x44, 0x24, 0x60, 0x02 });
+        checkStore(code, x86::xmm0, 8, 4);
+    }
+
+    TEST(SimdStoreTests, movlpsStore)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x0F, 0x13, 0x44, 0x24, 0x60 });
+        checkStore(code, x86::xmm0, 0, 8);
+    }
+
+    TEST(SimdStoreTests, movhpsStore)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x0F, 0x17, 0x44, 0x24, 0x60 });
+        checkStore(code, x86::xmm0, 8, 8);
+    }
+
+    TEST(SimdStoreTests, movntpsStore)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x0F, 0x2B, 0x44, 0x24, 0x60 });
+        checkStore(code, x86::xmm0, 0, 16);
+    }
+
+    TEST(SimdStoreTests, movntdqStore)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x66, 0x0F, 0xE7, 0x44, 0x24, 0x60 });
+        checkStore(code, x86::xmm0, 0, 16);
+    }
+
+    TEST(SimdStoreTests, movntiStore)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x0F, 0xC3, 0x44, 0x24, 0x60 });
+        checkStore(code, x86::eax, 0, 4);
     }
 
 } // namespace zyemu::tests
