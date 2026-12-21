@@ -1,5 +1,11 @@
 #include "testing.hpp"
 
+#if defined(_MSC_VER)
+#include <intrin.h>
+#else
+#include <cpuid.h>
+#endif
+
 #include <array>
 #include <cstdint>
 #include <span>
@@ -171,6 +177,28 @@ namespace zyemu::tests
 
         ASSERT_EQ(m.step(), StatusCode::exceptionSingleStep);
         ASSERT_EQ(m.reg(x86::rip), kCodeBase + 2);
+    }
+
+    TEST(SingleStepTests, xgetbvReadsXcr0)
+    {
+#if defined(_MSC_VER)
+        int regs[4]{};
+        __cpuid(regs, 1);
+        const auto ecx = regs[2];
+#else
+        unsigned eax{}, ebx{}, ecx{}, edx{};
+        if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx))
+            return;
+#endif
+        if ((ecx & (1u << 27)) == 0)
+            return;
+
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x0F, 0x01, 0xD0 });
+        StepMachine m(code, kFlagsBase | kFlagZF);
+        m.setReg(x86::rcx, 0);
+        ASSERT_EQ(m.step(), StatusCode::success);
+        ASSERT_EQ(m.reg(x86::rip), kCodeBase + code.size());
+        ASSERT_EQ(m.reg(x86::rax) & 1u, 1u);
     }
 
     TEST(SingleStepTests, popfqClearingTrapFlagStillTraps)
