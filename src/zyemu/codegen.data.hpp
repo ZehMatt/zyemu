@@ -105,6 +105,7 @@ namespace zyemu::codegen
             case ZYDIS_REGISTER_MM5:
             case ZYDIS_REGISTER_MM6:
             case ZYDIS_REGISTER_MM7:
+            case ZYDIS_REGISTER_XCR0: // Implicit XGETBV state, not a remappable register.
             case ZYDIS_REGISTER_MXCSR:
                 return false;
             default:
