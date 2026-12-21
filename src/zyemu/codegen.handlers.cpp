@@ -1251,6 +1251,14 @@ namespace zyemu::codegen
         const auto ctxStatusReg = getContextStatusReg(state.mode);
         const auto regStatus = state.regStatus;
 
+        // A cache hint does not read or write guest data.
+        if (instr.decoded.mnemonic == ZYDIS_MNEMONIC_PREFETCHW)
+        {
+            ar.add(x86::qword_ptr(baseReg, ctxIpInfo.offset), Imm(instr.decoded.length));
+            ar.mov(regStatus, Imm(StatusCode::success));
+            return StatusCode::success;
+        }
+
         const bool isX87 = usesX87State(instr);
         const bool isX87Waiting = isX87 && !isX87NonWaiting(instr.decoded.mnemonic);
         const bool tracksX87Pointers = isX87Instruction(instr);
