@@ -236,7 +236,18 @@ namespace zyemu::codegen
             }
             else if (reg.isXmm())
             {
-                ar.movups(x86::ptr(bitSize, regFrame, state.memoryRWArea), reg);
+                if (bitSize <= 32)
+                {
+                    ar.movd(x86::dword_ptr(regFrame, state.memoryRWArea), reg);
+                }
+                else if (bitSize <= 64)
+                {
+                    ar.movq(x86::qword_ptr(regFrame, state.memoryRWArea), reg);
+                }
+                else
+                {
+                    ar.movups(x86::ptr(bitSize, regFrame, state.memoryRWArea), reg);
+                }
             }
             else if (reg.isYmm())
             {
@@ -418,7 +429,9 @@ namespace zyemu::codegen
         {
             auto status = regSrc.isValid()
                 ? performMemoryWrite(state, memDst, Operand{ regSrc }, memDst.bitSize)
-                : performBufferWrite(state, memDst, memDst.bitSize, getX87BufferOffset(state, memDst.bitSize));
+                : performBufferWrite(
+                      state, memDst, memDst.bitSize,
+                      usesX87State(instr) ? getX87BufferOffset(state, memDst.bitSize) : state.memoryRWArea);
             if (status != StatusCode::success)
                 return status;
         }
@@ -599,6 +612,66 @@ namespace zyemu::codegen
         }
     }
 
+    static bool usesGp8HiRegister(const DecodedInstruction& instr)
+    {
+        for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
+        {
+            const auto& op = instr.operands[i];
+            if (op.type == ZYDIS_OPERAND_TYPE_REGISTER && Reg{ op.reg.value }.isGp8Hi())
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static Reg getSubstituteReg(Reg reg, std::int32_t bitSize)
+    {
+        if (reg.isXmm() || reg.isYmm() || reg.isZmm())
+        {
+            return x86::changeRegSize(reg, std::max(bitSize, 128));
+        }
+        return x86::changeRegSize(reg, bitSize);
+    }
+
+    static void emitLoadFromBuffer(GeneratorState& state, Reg reg, std::int32_t bitSize)
+    {
+        auto& ar = state.assembler;
+        const auto regFrame = state.regStackFrame;
+
+        if (reg.isXmm())
+        {
+            if (bitSize <= 32)
+            {
+                ar.movd(reg, x86::dword_ptr(regFrame, state.memoryRWArea));
+            }
+            else if (bitSize <= 64)
+            {
+                ar.movq(reg, x86::qword_ptr(regFrame, state.memoryRWArea));
+            }
+            else
+            {
+                ar.movups(reg, x86::ptr(bitSize, regFrame, state.memoryRWArea));
+            }
+        }
+        else if (reg.isYmm())
+        {
+            ar.vmovups(reg, x86::ptr(bitSize, regFrame, state.memoryRWArea));
+        }
+        else if (reg.isZmm())
+        {
+            ar.vmovups(reg, x86::k0, x86::ptr(bitSize, regFrame, state.memoryRWArea));
+        }
+        else if (reg.isMmx())
+        {
+            ar.movq(reg, x86::ptr(bitSize, regFrame, state.memoryRWArea));
+        }
+        else
+        {
+            ar.mov(reg, x86::ptr(bitSize, regFrame, state.memoryRWArea));
+        }
+    }
+
     static Result<Operand> loadOperand(GeneratorState& state, const DecodedInstruction& instr, size_t operandIdx)
     {
         auto& ar = state.assembler;
@@ -667,18 +740,17 @@ namespace zyemu::codegen
                 {
                     // Substitute memory operand with a register and defer the write.
                     const auto regSubstitute = state.memRegs[operandIdx];
-                    const auto opReg = x86::changeRegSize(regSubstitute, op.size);
+                    const auto opReg = getSubstituteReg(regSubstitute, op.size);
 
                     // Load value from buffer into register
-                    const auto regFrame = state.regStackFrame;
-                    ar.mov(opReg, x86::ptr(memOpSrc.bitSize, regFrame, state.memoryRWArea));
+                    emitLoadFromBuffer(state, opReg, memOpSrc.bitSize);
 
                     state.memWrites.emplace_back(opReg, memOpSrc);
                     return { opReg };
                 }
                 else if (state.memRegs[operandIdx].isValid())
                 {
-                    const auto opReg = x86::changeRegSize(state.memRegs[operandIdx], op.size);
+                    const auto opReg = getSubstituteReg(state.memRegs[operandIdx], op.size);
                     ar.mov(opReg, x86::ptr(memOpSrc.bitSize, state.regStackFrame, state.memoryRWArea));
                     return { opReg };
                 }
@@ -694,9 +766,28 @@ namespace zyemu::codegen
             }
             else if (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)
             {
+                if (instr.operandKind[operandIdx] != OperandKind::Gp || !usesGp8HiRegister(instr))
+                {
+                    if (op.actions & ZYDIS_OPERAND_ACTION_CONDWRITE)
+                    {
+                        if (auto status = performMemoryRead(state, memOpSrc, memOpSrc.bitSize); status != StatusCode::success)
+                        {
+                            return status;
+                        }
+                    }
+
+                    state.memWrites.emplace_back(Reg{}, memOpSrc);
+
+                    Mem memDst{};
+                    memDst.base = state.regStackFrame;
+                    memDst.disp = state.memoryRWArea;
+                    memDst.bitSize = memOpSrc.bitSize;
+                    return { memDst };
+                }
+
                 // Substitute memory operand with a register and defer the write.
                 const auto regSubstitute = state.memRegs[operandIdx];
-                const auto opReg = x86::changeRegSize(regSubstitute, op.size);
+                const auto opReg = getSubstituteReg(regSubstitute, op.size);
 
                 state.memWrites.emplace_back(opReg, memOpSrc);
                 return { opReg };
