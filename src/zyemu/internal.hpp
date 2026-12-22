@@ -60,6 +60,7 @@ namespace zyemu
             std::uint64_t x87InstrPointer64{};
             std::uint64_t x87DataPointer64{};
             std::uint32_t mxcsr{ 0x1F80 };
+            std::array<std::uint16_t, 6> segSelectors{};
             std::array<ZmmReg, 32> zmmRegs{};
             std::array<TmmReg, 8> tmmRegs{};
             std::array<KReg, 8> kRegs{};

@@ -211,6 +211,86 @@ namespace zyemu::tests
         ASSERT_EQ(flags & kFlagAC, kFlagAC);
     }
 
+    TEST(SingleStepTests, movAxSsReadsGuestSelector)
+    {
+        constexpr std::array<std::uint8_t, 3> code{ 0x66, 0x8C, 0xD0 };
+        StepMachine m(code, kFlagsBase | kFlagZF);
+        for (const std::uint16_t value : { 0x53, 0x63 })
+        {
+            m.setReg(x86::rip, kCodeBase);
+            m.setReg(x86::rax, 0x12345678ABCDFEDCULL);
+            ASSERT_EQ(m.ctx.setRegValue(m.tid, x86::ss, value), StatusCode::success);
+            ASSERT_EQ(m.step(), StatusCode::success);
+            ASSERT_EQ(m.reg(x86::rax), 0x12345678ABCD0000ULL | value);
+            ASSERT_EQ(m.reg(x86::rip), kCodeBase + code.size());
+            ASSERT_EQ(m.reg(x86::rflags), kFlagsBase | kFlagZF);
+        }
+    }
+
+    TEST(SingleStepTests, movWideSelectorZeroExtends)
+    {
+        constexpr std::array<std::uint8_t, 3> bytes{ 0x48, 0x8C, 0xC8 };
+        for (const bool wide : { false, true })
+        {
+            const auto code = std::span{ bytes }.subspan(wide ? 0 : 1);
+            StepMachine m(code, kFlagsBase);
+            m.setReg(x86::rax, ~0ULL);
+            ASSERT_EQ(m.ctx.setRegValue(m.tid, x86::cs, std::uint16_t{ 0x43 }), StatusCode::success);
+            ASSERT_EQ(m.step(), StatusCode::success);
+            ASSERT_EQ(m.reg(x86::rax), 0x43ULL);
+            ASSERT_EQ(m.reg(x86::rip), kCodeBase + code.size());
+        }
+    }
+
+    TEST(SingleStepTests, movAxReadsEachSegmentSelector)
+    {
+        const std::array<std::pair<Reg, std::uint8_t>, 6> cases{ {
+            { x86::es, 0xC0 },
+            { x86::cs, 0xC8 },
+            { x86::ss, 0xD0 },
+            { x86::ds, 0xD8 },
+            { x86::fs, 0xE0 },
+            { x86::gs, 0xE8 },
+        } };
+        for (std::size_t i = 0; i < cases.size(); ++i)
+        {
+            const auto [seg, modrm] = cases[i];
+            const std::array<std::uint8_t, 3> code{ 0x66, 0x8C, modrm };
+            StepMachine m(code, kFlagsBase);
+            const auto value = static_cast<std::uint16_t>(0x1000 + i * 0x11);
+            m.setReg(x86::rax, 0x12345678ABCDFEDCULL);
+            ASSERT_EQ(m.ctx.setRegValue(m.tid, seg, value), StatusCode::success);
+            ASSERT_EQ(m.step(), StatusCode::success);
+            ASSERT_EQ(m.reg(x86::rax), 0x12345678ABCD0000ULL | value);
+            ASSERT_EQ(m.reg(x86::rip), kCodeBase + code.size());
+        }
+    }
+
+    TEST(SingleStepTests, movMemFromSegmentWritesSixteenBits)
+    {
+        constexpr std::array<std::uint8_t, 5> bytes{ 0x66, 0x8C, 0x54, 0x24, 0x60 };
+        for (const bool prefixed : { false, true })
+        {
+            const auto code = std::span{ bytes }.subspan(prefixed ? 0 : 1);
+            StepMachine m(code, kFlagsBase);
+            const auto address = m.reg(x86::rsp) + 0x60;
+            std::array<std::uint8_t, 8> memory{};
+            memory.fill(0xA5);
+            ASSERT_EQ(m.ctx.writeMem(address, memory), StatusCode::success);
+            ASSERT_EQ(m.ctx.setRegValue(m.tid, x86::ss, std::uint16_t{ 0x2B }), StatusCode::success);
+
+            ASSERT_EQ(m.step(), StatusCode::success);
+            ASSERT_EQ(m.reg(x86::rip), kCodeBase + code.size());
+
+            ASSERT_EQ(m.ctx.readMem(address, memory), StatusCode::success);
+            for (std::size_t i = 0; i < memory.size(); ++i)
+            {
+                const std::uint8_t expected = i == 0 ? std::uint8_t{ 0x2B } : (i == 1 ? std::uint8_t{ 0 } : std::uint8_t{ 0xA5 });
+                ASSERT_EQ(memory[i], expected);
+            }
+        }
+    }
+
     TEST(SingleStepTests, conditionalBranchTraps)
     {
         constexpr auto code = std::to_array<std::uint8_t>({ 0x74, 0x10 });

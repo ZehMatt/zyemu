@@ -2631,6 +2631,61 @@ namespace zyemu::codegen
         return bufferMem;
     }
 
+    static StatusCode generateHandlerMov(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        const auto& dst = instr.operands[0];
+        const auto& src = instr.operands[1];
+        if (src.type != ZYDIS_OPERAND_TYPE_REGISTER || ZydisRegisterGetClass(src.reg.value) != ZYDIS_REGCLASS_SEGMENT)
+        {
+            return generateHandlerGeneric(state, instr);
+        }
+
+        // Load the selector from the current guest thread, including on cache hits.
+        auto& ar = state.assembler;
+        Mem selector{};
+        selector.base = state.regCtx;
+        selector.disp = getContextRegInfo(state.mode, src.reg.value).offset;
+        selector.bitSize = 16;
+
+        if (dst.type == ZYDIS_OPERAND_TYPE_REGISTER)
+        {
+            const auto reg = getRemappedReg(state, dst.reg.value);
+            if (dst.size == 16)
+                ar.mov(x86::changeRegSize(reg, 16), selector);
+            else
+                ar.movzx(x86::changeRegSize(reg, 32), selector);
+        }
+        else
+        {
+            const auto opDst = loadOperand(state, instr, 0);
+            if (opDst.hasError())
+            {
+                return opDst.getError();
+            }
+
+            const auto regTemp = allocateGpReg(state);
+            if (regTemp.hasError())
+            {
+                return regTemp.getError();
+            }
+
+            const auto regTemp16 = x86::changeRegSize(*regTemp, 16);
+            ar.mov(regTemp16, selector);
+            ar.mov(*opDst, regTemp16);
+            releaseGpReg(state, *regTemp);
+
+            if (auto status = handleMemoryWrites(state, instr); status != StatusCode::success)
+            {
+                return status;
+            }
+        }
+
+        const auto ip = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+        ar.add(x86::qword_ptr(state.regCtx, ip.offset), Imm(instr.decoded.length));
+        ar.mov(state.regStatus, Imm(StatusCode::success));
+        return StatusCode::success;
+    }
+
     static StatusCode generateHandlerMovs(GeneratorState& state, const DecodedInstruction& instr)
     {
         if (instr.decoded.operand_count_visible != 0)
@@ -2956,6 +3011,7 @@ namespace zyemu::codegen
         assignHandler(ZYDIS_MNEMONIC_FXRSTOR, generateHandlerFxsave);
         assignHandler(ZYDIS_MNEMONIC_FXRSTOR64, generateHandlerFxsave);
 
+        assignHandler(ZYDIS_MNEMONIC_MOV, generateHandlerMov);
         assignHandler(ZYDIS_MNEMONIC_MOVSB, generateHandlerMovs);
         assignHandler(ZYDIS_MNEMONIC_MOVSW, generateHandlerMovs);
         assignHandler(ZYDIS_MNEMONIC_MOVSD, generateHandlerMovs);
