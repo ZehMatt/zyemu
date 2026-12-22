@@ -2471,6 +2471,33 @@ namespace zyemu::codegen
         return StatusCode::success;
     }
 
+    static StatusCode generateHandlerLeave(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        auto& ar = state.assembler;
+        const auto sp = getRemappedReg(state, ZYDIS_REGISTER_RSP);
+        const auto bp = getRemappedReg(state, ZYDIS_REGISTER_RBP);
+        const auto width = instr.decoded.operand_width;
+
+        // Read the guest frame before committing either register on a fault.
+        Mem frame{};
+        frame.base = bp;
+        frame.bitSize = width;
+        if (auto status = performMemoryRead(state, frame, width); status != StatusCode::success)
+            return status;
+
+        Mem value{};
+        value.base = state.regStackFrame;
+        value.disp = getMemoryRWArea(state);
+        value.bitSize = width;
+        ar.mov(sp, bp);
+        ar.add(sp, Imm(width / 8));
+        ar.mov(x86::changeRegSize(bp, width), value);
+        const auto ip = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+        ar.add(x86::qword_ptr(state.regCtx, ip.offset), Imm(instr.decoded.length));
+        ar.mov(state.regStatus, Imm(StatusCode::success));
+        return StatusCode::success;
+    }
+
     static StatusCode generateHandlerEnter(GeneratorState& state, const DecodedInstruction& instr)
     {
         auto& ar = state.assembler;
@@ -2916,6 +2943,7 @@ namespace zyemu::codegen
         assignHandler(ZYDIS_MNEMONIC_BTR, generateHandlerBitTest);
         assignHandler(ZYDIS_MNEMONIC_BTC, generateHandlerBitTest);
 
+        assignHandler(ZYDIS_MNEMONIC_LEAVE, generateHandlerLeave);
         assignHandler(ZYDIS_MNEMONIC_ENTER, generateHandlerEnter);
 
         assignHandler(ZYDIS_MNEMONIC_LDMXCSR, generateHandlerLdmxcsr);

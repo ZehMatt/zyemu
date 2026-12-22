@@ -107,6 +107,36 @@ namespace zyemu::tests
         }
     } // namespace
 
+    TEST(SingleStepTests, leaveReadsGuestFrame)
+    {
+        constexpr std::array<std::uint8_t, 2> bytes{ 0x66, 0xC9 };
+        constexpr std::array<std::uint8_t, 8> saved{ 0x34, 0x12, 0, 0, 0, 0, 0, 0 };
+        for (const bool narrow : { false, true })
+        {
+            const auto code = std::span{ bytes }.subspan(narrow ? 0 : 1);
+            StepMachine m(code, kFlagsBase | kFlagZF);
+            m.setReg(x86::rbp, kDataBase);
+            ASSERT_EQ(m.ctx.writeMem(kDataBase, saved), StatusCode::success);
+            ASSERT_EQ(m.step(), StatusCode::success);
+            ASSERT_EQ(m.reg(x86::rsp), kDataBase + (narrow ? 2 : 8));
+            ASSERT_EQ(m.reg(x86::rbp), narrow ? ((kDataBase & ~0xFFFFULL) | 0x1234) : 0x1234ULL);
+            ASSERT_EQ(m.reg(x86::rip), kCodeBase + code.size());
+            ASSERT_EQ(m.reg(x86::rflags), kFlagsBase | kFlagZF);
+        }
+    }
+
+    TEST(SingleStepTests, leaveFaultKeepsGuestFrame)
+    {
+        constexpr std::array<std::uint8_t, 1> code{ 0xC9 };
+        StepMachine m(code, kFlagsBase);
+        const auto sp = m.reg(x86::rsp);
+        m.setReg(x86::rbp, 0);
+        ASSERT_EQ(m.step() != StatusCode::success, true);
+        ASSERT_EQ(m.reg(x86::rsp), sp);
+        ASSERT_EQ(m.reg(x86::rbp), 0u);
+        ASSERT_EQ(m.reg(x86::rip), kCodeBase);
+    }
+
     TEST(SingleStepTests, noTrapWithoutTrapFlag)
     {
         constexpr auto code = std::to_array<std::uint8_t>({ 0x01, 0xD8 });
