@@ -366,6 +366,20 @@ namespace zyemu::codegen
     }
 
     // Convenient wrapper for stack operations
+    static bool isSegmentRegister(ZydisRegister reg)
+    {
+        return ZydisRegisterGetClass(reg) == ZYDIS_REGCLASS_SEGMENT;
+    }
+
+    static Mem getSegmentSelectorMem(const GeneratorState& state, ZydisRegister reg)
+    {
+        Mem selector{};
+        selector.base = state.regCtx;
+        selector.disp = getContextRegInfo(state.mode, reg).offset;
+        selector.bitSize = 16;
+        return selector;
+    }
+
     static StatusCode pushToStack(GeneratorState& state, const Operand& value, std::int32_t bitSize = 64)
     {
         auto& ar = state.assembler;
@@ -1655,6 +1669,27 @@ namespace zyemu::codegen
         const auto baseReg = state.regCtx;
         const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
 
+        if (instr.operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER && isSegmentRegister(instr.operands[0].reg.value))
+        {
+            const auto regTemp = allocateGpReg(state);
+            if (regTemp.hasError())
+            {
+                return regTemp.getError();
+            }
+
+            const auto width = instr.decoded.operand_width;
+            ar.movzx(x86::changeRegSize(*regTemp, 32), getSegmentSelectorMem(state, instr.operands[0].reg.value));
+            if (auto status = pushToStack(state, x86::changeRegSize(*regTemp, width), width); status != StatusCode::success)
+            {
+                return status;
+            }
+            releaseGpReg(state, *regTemp);
+
+            ar.add(x86::qword_ptr(baseReg, ctxIpInfo.offset), Imm(instr.decoded.length));
+            ar.mov(regStatus, Imm(StatusCode::success));
+            return StatusCode::success;
+        }
+
         auto src = loadOperand(state, instr, 0);
         if (src.hasError())
         {
@@ -1708,7 +1743,23 @@ namespace zyemu::codegen
 
         // Store to destination
         const auto& op = instr.operands[0];
-        if (op.type == ZydisOperandType::ZYDIS_OPERAND_TYPE_REGISTER)
+        if (op.type == ZydisOperandType::ZYDIS_OPERAND_TYPE_REGISTER && isSegmentRegister(op.reg.value))
+        {
+            const auto regTemp = allocateGpReg(state);
+            if (regTemp.hasError())
+            {
+                return regTemp.getError();
+            }
+
+            auto selector = std::get<Mem>(*poppedValue);
+            selector.bitSize = 16;
+
+            const auto regTemp16 = x86::changeRegSize(*regTemp, 16);
+            ar.mov(regTemp16, selector);
+            ar.mov(getSegmentSelectorMem(state, op.reg.value), regTemp16);
+            releaseGpReg(state, *regTemp);
+        }
+        else if (op.type == ZydisOperandType::ZYDIS_OPERAND_TYPE_REGISTER)
         {
             const auto dstReg = getRemappedReg(state, op.reg.value);
             const auto sizedReg = x86::changeRegSize(dstReg, op.size);
@@ -2631,6 +2682,58 @@ namespace zyemu::codegen
         return bufferMem;
     }
 
+    static StatusCode generateHandlerMov(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        const auto& dst = instr.operands[0];
+        const auto& src = instr.operands[1];
+        if (src.type != ZYDIS_OPERAND_TYPE_REGISTER || !isSegmentRegister(src.reg.value))
+        {
+            return generateHandlerGeneric(state, instr);
+        }
+
+        // Load the selector from the current guest thread, including on cache hits.
+        auto& ar = state.assembler;
+        const auto selector = getSegmentSelectorMem(state, src.reg.value);
+
+        if (dst.type == ZYDIS_OPERAND_TYPE_REGISTER)
+        {
+            const auto reg = getRemappedReg(state, dst.reg.value);
+            if (dst.size == 16)
+                ar.mov(x86::changeRegSize(reg, 16), selector);
+            else
+                ar.movzx(x86::changeRegSize(reg, 32), selector);
+        }
+        else
+        {
+            const auto opDst = loadOperand(state, instr, 0);
+            if (opDst.hasError())
+            {
+                return opDst.getError();
+            }
+
+            const auto regTemp = allocateGpReg(state);
+            if (regTemp.hasError())
+            {
+                return regTemp.getError();
+            }
+
+            const auto regTemp16 = x86::changeRegSize(*regTemp, 16);
+            ar.mov(regTemp16, selector);
+            ar.mov(*opDst, regTemp16);
+            releaseGpReg(state, *regTemp);
+
+            if (auto status = handleMemoryWrites(state, instr); status != StatusCode::success)
+            {
+                return status;
+            }
+        }
+
+        const auto ip = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+        ar.add(x86::qword_ptr(state.regCtx, ip.offset), Imm(instr.decoded.length));
+        ar.mov(state.regStatus, Imm(StatusCode::success));
+        return StatusCode::success;
+    }
+
     static StatusCode generateHandlerMovs(GeneratorState& state, const DecodedInstruction& instr)
     {
         if (instr.decoded.operand_count_visible != 0)
@@ -2956,6 +3059,7 @@ namespace zyemu::codegen
         assignHandler(ZYDIS_MNEMONIC_FXRSTOR, generateHandlerFxsave);
         assignHandler(ZYDIS_MNEMONIC_FXRSTOR64, generateHandlerFxsave);
 
+        assignHandler(ZYDIS_MNEMONIC_MOV, generateHandlerMov);
         assignHandler(ZYDIS_MNEMONIC_MOVSB, generateHandlerMovs);
         assignHandler(ZYDIS_MNEMONIC_MOVSW, generateHandlerMovs);
         assignHandler(ZYDIS_MNEMONIC_MOVSD, generateHandlerMovs);

@@ -173,6 +173,21 @@ namespace zyemu
                     .largeBitSize = largeBitSize,
                 };
             }
+            case ZydisRegisterClass::ZYDIS_REGCLASS_SEGMENT:
+            {
+                const std::uint16_t baseOffset = offsetof(detail::ThreadContext, segSelectors);
+                const std::uint16_t regId = ZydisRegisterGetId(reg);
+                const std::uint16_t regOffset = baseOffset + (regId * sizeof(std::uint16_t));
+
+                assert(regOffset - baseOffset < sizeof(detail::ThreadContext::segSelectors));
+
+                return RegInfo{
+                    .offset = regOffset,
+                    .bitSize = 16,
+                    .base = regOffset,
+                    .largeBitSize = 16,
+                };
+            }
             case ZydisRegisterClass::ZYDIS_REGCLASS_XMM:
             case ZydisRegisterClass::ZYDIS_REGCLASS_YMM:
             case ZydisRegisterClass::ZYDIS_REGCLASS_ZMM:
