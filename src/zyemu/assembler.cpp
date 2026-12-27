@@ -70,6 +70,68 @@ namespace zyemu::x86
         return false;
     }
 
+    static void fixupIs4Operands(ZydisEncoderRequest& req) noexcept
+    {
+        switch (req.mnemonic)
+        {
+            case ZYDIS_MNEMONIC_VBLENDVPD:
+            case ZYDIS_MNEMONIC_VBLENDVPS:
+            case ZYDIS_MNEMONIC_VFMADDPD:
+            case ZYDIS_MNEMONIC_VFMADDPS:
+            case ZYDIS_MNEMONIC_VFMADDSD:
+            case ZYDIS_MNEMONIC_VFMADDSS:
+            case ZYDIS_MNEMONIC_VFMADDSUBPD:
+            case ZYDIS_MNEMONIC_VFMADDSUBPS:
+            case ZYDIS_MNEMONIC_VFMSUBADDPD:
+            case ZYDIS_MNEMONIC_VFMSUBADDPS:
+            case ZYDIS_MNEMONIC_VFMSUBPD:
+            case ZYDIS_MNEMONIC_VFMSUBPS:
+            case ZYDIS_MNEMONIC_VFMSUBSD:
+            case ZYDIS_MNEMONIC_VFMSUBSS:
+            case ZYDIS_MNEMONIC_VFNMADDPD:
+            case ZYDIS_MNEMONIC_VFNMADDPS:
+            case ZYDIS_MNEMONIC_VFNMADDSD:
+            case ZYDIS_MNEMONIC_VFNMADDSS:
+            case ZYDIS_MNEMONIC_VFNMSUBPD:
+            case ZYDIS_MNEMONIC_VPMACSSDD:
+            case ZYDIS_MNEMONIC_VPMACSSDQH:
+            case ZYDIS_MNEMONIC_VFNMSUBPS:
+            case ZYDIS_MNEMONIC_VFNMSUBSD:
+            case ZYDIS_MNEMONIC_VFNMSUBSS:
+            case ZYDIS_MNEMONIC_VPBLENDVB:
+            case ZYDIS_MNEMONIC_VPCMOV:
+            case ZYDIS_MNEMONIC_VPERMIL2PD:
+            case ZYDIS_MNEMONIC_VPERMIL2PS:
+            case ZYDIS_MNEMONIC_VPMACSDD:
+            case ZYDIS_MNEMONIC_VPMACSDQH:
+            case ZYDIS_MNEMONIC_VPMACSDQL:
+            case ZYDIS_MNEMONIC_VPMACSSDQL:
+            case ZYDIS_MNEMONIC_VPMACSSWW:
+            case ZYDIS_MNEMONIC_VPMACSSWD:
+            case ZYDIS_MNEMONIC_VPMACSWD:
+            case ZYDIS_MNEMONIC_VPMACSWW:
+            case ZYDIS_MNEMONIC_VPMADCSSWD:
+            case ZYDIS_MNEMONIC_VPMADCSWD:
+            case ZYDIS_MNEMONIC_VPPERM:
+                break;
+            default:
+                return;
+        }
+
+        const auto opType2 = req.operands[2].type;
+        const auto opType3 = req.operands[3].type;
+        if (opType2 == ZYDIS_OPERAND_TYPE_REGISTER && opType3 == ZYDIS_OPERAND_TYPE_MEMORY)
+        {
+            req.operands[2].reg.is4 = ZYAN_TRUE;
+        }
+        else if (
+            (opType2 == ZYDIS_OPERAND_TYPE_REGISTER && opType3 == ZYDIS_OPERAND_TYPE_REGISTER)
+            || (opType2 == ZYDIS_OPERAND_TYPE_MEMORY && opType3 == ZYDIS_OPERAND_TYPE_REGISTER))
+        {
+            req.operands[3].reg.is4 = ZYAN_TRUE;
+        }
+    }
+
     static Result<EncodeInfo> handleNode(EncodeState& state, const Instruction& instr)
     {
         ZydisEncoderRequest request{};
@@ -137,6 +199,8 @@ namespace zyemu::x86
                 }
             }
         }
+
+        fixupIs4Operands(request);
 
         std::uint8_t buf[16]{};
         std::size_t bufSize = sizeof(buf);
