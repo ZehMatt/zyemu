@@ -164,6 +164,8 @@ namespace zyemu::codegen
 
     static std::int32_t getMemoryRWArea(GeneratorState& state)
     {
+        if (state.memoryRWArea < 0)
+            state.frameAreaSize = (state.frameAreaSize + 63) & ~63;
         return getFrameArea(state, state.memoryRWArea, 256);
     }
 

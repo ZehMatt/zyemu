@@ -686,8 +686,19 @@ namespace zyemu::codegen
         if (state.needsFrame)
         {
             ar.push(frameReg);
-            ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, -state.stackFrameSize));
-            ar.mov(frameReg, x86::rsp); // Save the stack frame pointer.
+            if (state.memoryRWArea >= 0)
+            {
+                // Preserve the original SP above the frame before aligning SIMD scratch space.
+                ar.mov(frameReg, x86::rsp);
+                ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, -state.stackFrameSize - 8));
+                ar.and_(x86::rsp, Imm(-64));
+                ar.mov(x86::qword_ptr(x86::rsp, state.stackFrameSize), frameReg);
+            }
+            else
+            {
+                ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, -state.stackFrameSize));
+            }
+            ar.mov(frameReg, x86::rsp);
         }
         else if (state.stackFrameSize != 0)
         {
@@ -894,8 +905,10 @@ namespace zyemu::codegen
         // Restore stack frame.
         if (state.needsFrame)
         {
-            ar.mov(x86::rsp, frameReg);
-            ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, +state.stackFrameSize));
+            if (state.memoryRWArea >= 0)
+                ar.mov(x86::rsp, x86::qword_ptr(frameReg, state.stackFrameSize));
+            else
+                ar.lea(x86::rsp, x86::qword_ptr(frameReg, state.stackFrameSize));
             ar.pop(frameReg);
         }
         else if (state.stackFrameSize != 0)
