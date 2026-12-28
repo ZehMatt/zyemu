@@ -504,8 +504,6 @@ namespace zyemu::codegen
             case ZYDIS_MNEMONIC_FNSTCW:
             case ZYDIS_MNEMONIC_FNSTENV:
             case ZYDIS_MNEMONIC_FNSAVE:
-            case ZYDIS_MNEMONIC_FLDENV:
-            case ZYDIS_MNEMONIC_FRSTOR:
                 return true;
             default:
                 break;
