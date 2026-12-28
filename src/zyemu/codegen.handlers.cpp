@@ -197,7 +197,8 @@ namespace zyemu::codegen
     static Mem getAddressMem(const Mem& mem)
     {
         Mem res = mem;
-        res.bitSize = 64;
+        const auto addressReg = res.base.isValid() ? res.base : res.index;
+        res.bitSize = ZydisRegisterGetClass(addressReg.value) == ZYDIS_REGCLASS_GPR32 ? 32 : 64;
         if (res.index.value == ZYDIS_REGISTER_NONE)
         {
             res.scale = 0;
@@ -789,6 +790,17 @@ namespace zyemu::codegen
                 auto status = performMemoryRead(state, memOpSrc, memOpSrc.bitSize);
                 if (status != StatusCode::success)
                     return status;
+
+                if ((op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) && !state.memRegs[operandIdx].isValid())
+                {
+                    state.memWrites.emplace_back(Reg{}, memOpSrc);
+
+                    Mem memBuffer{};
+                    memBuffer.base = state.regStackFrame;
+                    memBuffer.disp = getMemoryRWArea(state);
+                    memBuffer.bitSize = memOpSrc.bitSize;
+                    return { memBuffer };
+                }
 
                 if (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)
                 {

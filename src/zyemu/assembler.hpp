@@ -22,7 +22,7 @@ namespace zyemu::x86
     {
     public:
         using Node = std::variant<Instruction, Label>;
-        using Nodes = sfl::static_vector<Node, 128>;
+        using Nodes = sfl::static_vector<Node, 256>;
 
     private:
         std::int32_t _insertPos{};
