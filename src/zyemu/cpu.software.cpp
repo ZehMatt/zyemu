@@ -1,5 +1,6 @@
 #include "cpu.software.hpp"
 
+#include "cpu.models.hpp"
 #include "internal.hpp"
 #include "registers.hpp"
 #include "thread.hpp"
@@ -247,7 +248,7 @@ namespace zyemu::software
         }
 
         storeField<std::uint32_t>(buffer, 24, ctx.mxcsr);
-        storeField<std::uint32_t>(buffer, 28, getMxcsrMask());
+        storeField<std::uint32_t>(buffer, 28, models::getMxcsrMask(ctx.cpuState->cpuModel));
 
         for (std::size_t i = 0; i < 8; ++i)
         {
@@ -265,7 +266,7 @@ namespace zyemu::software
     StatusCode ZYEMU_FASTCALL fxrstor(detail::ThreadContext& ctx, const std::byte* buffer, std::uint64_t is64)
     {
         const auto mxcsr = loadField<std::uint32_t>(buffer, 24);
-        if ((mxcsr & ~getMxcsrMask()) != 0)
+        if ((mxcsr & ~models::getMxcsrMask(ctx.cpuState->cpuModel)) != 0)
         {
             return StatusCode::exceptionGeneralProtection;
         }

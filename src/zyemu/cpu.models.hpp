@@ -46,6 +46,8 @@ namespace zyemu::models
 
     bool isSupportedByHost(const ZydisDecodedInstruction& instr);
 
+    std::uint32_t getMxcsrMask(CpuModel model);
+
     std::size_t getLegacyBitScanBytes(
         CpuModel model, const ZydisDecodedInstruction& instr, std::span<const std::uint8_t> bytes,
         std::span<std::uint8_t, 15> out);

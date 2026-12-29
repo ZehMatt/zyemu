@@ -1,5 +1,6 @@
 #include "cpu.models.hpp"
 
+#include "cpu.software.hpp"
 #include "thread.hpp"
 
 #include <algorithm>
@@ -1063,6 +1064,21 @@ namespace zyemu::models
 
         return checkRequirements(
             getRequirements(instr), [&](std::uint32_t leaf, std::uint32_t subleaf) { return cpuid(model, leaf, subleaf); });
+    }
+
+    std::uint32_t getMxcsrMask(CpuModel model)
+    {
+        switch (model)
+        {
+            case CpuModel::host:
+                return software::getMxcsrMask();
+            case CpuModel::amdZen1:
+            case CpuModel::amdZen4:
+                return 0x0002FFFF;
+            default:
+                break;
+        }
+        return 0x0000FFFF;
     }
 
     bool isSupportedByHost(const ZydisDecodedInstruction& instr)

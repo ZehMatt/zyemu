@@ -556,7 +556,7 @@ namespace zyemu::codegen
         ar.stmxcsr(x86::dword_ptr(state.regStackFrame, getMxcsrArea(state)));
         ar.mov(regTemp, x86::dword_ptr(state.regCtx, kMxcsrOffset));
         ar.or_(regTemp, Imm(kMxcsrExceptionMasks));
-        ar.and_(regTemp, Imm(~kMxcsrFlagsMask));
+        ar.and_(regTemp, Imm(static_cast<std::int32_t>(~kMxcsrFlagsMask & software::getMxcsrMask())));
         ar.mov(x86::dword_ptr(state.regStackFrame, getMxcsrArea(state) + 4), regTemp);
         ar.ldmxcsr(x86::dword_ptr(state.regStackFrame, getMxcsrArea(state) + 4));
     }
@@ -2427,7 +2427,7 @@ namespace zyemu::codegen
         const auto lblGp = ar.createLabel();
 
         ar.mov(regTemp32, x86::dword_ptr(state.regStackFrame, getMemoryRWArea(state)));
-        ar.test(regTemp32, Imm(~software::getMxcsrMask()));
+        ar.test(regTemp32, Imm(~models::getMxcsrMask(state.cpuModel)));
         ar.jnz(lblGp);
         ar.mov(x86::dword_ptr(state.regCtx, kMxcsrOffset), regTemp32);
 
