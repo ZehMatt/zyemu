@@ -185,6 +185,11 @@ namespace zyemu::software
         return value;
     }
 
+    static std::uint16_t normalizeX87Control(std::uint16_t control)
+    {
+        return static_cast<std::uint16_t>((control & 0x1F3F) | 0x0040);
+    }
+
     static std::uint32_t getX87Top(std::uint16_t status)
     {
         return (status >> 11) & 7;
@@ -221,8 +226,10 @@ namespace zyemu::software
             }
         }
 
-        storeField<std::uint16_t>(buffer, 0, x87.control);
-        storeField<std::uint16_t>(buffer, 2, x87.status);
+        storeField<std::uint16_t>(buffer, 0, normalizeX87Control(x87.control));
+        const bool unmaskedException = (x87.status & ~x87.control & 0x3F) != 0;
+        const auto status = static_cast<std::uint16_t>((x87.status & ~0x8080) | (unmaskedException ? 0x8080 : 0));
+        storeField<std::uint16_t>(buffer, 2, status);
         storeField<std::uint8_t>(buffer, 4, abridgedTag);
         storeField<std::uint16_t>(buffer, 6, static_cast<std::uint16_t>(x87.opcode & 0x7FF));
 
@@ -265,7 +272,7 @@ namespace zyemu::software
 
         auto& x87 = ctx.x87;
 
-        x87.control = loadField<std::uint16_t>(buffer, 0);
+        x87.control = normalizeX87Control(loadField<std::uint16_t>(buffer, 0));
         x87.status = loadField<std::uint16_t>(buffer, 2);
         x87.opcode = static_cast<std::uint16_t>(loadField<std::uint16_t>(buffer, 6) & 0x7FF);
 
