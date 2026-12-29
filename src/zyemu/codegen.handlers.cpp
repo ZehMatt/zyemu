@@ -1406,8 +1406,18 @@ namespace zyemu::codegen
         return StatusCode::success;
     }
 
+    static StatusCode generateHandlerGather(GeneratorState& state, const DecodedInstruction& instr);
+
     static StatusCode generateHandlerGeneric(GeneratorState& state, const DecodedInstruction& instr)
     {
+        for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
+        {
+            if (instr.operands[i].type == ZYDIS_OPERAND_TYPE_MEMORY && instr.operands[i].mem.type == ZYDIS_MEMOP_TYPE_VSIB)
+            {
+                return generateHandlerGather(state, instr);
+            }
+        }
+
         auto& ar = state.assembler;
 
         const auto baseReg = state.regCtx;
@@ -2890,6 +2900,182 @@ namespace zyemu::codegen
         {
             return status;
         }
+
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+        ar.add(x86::qword_ptr(state.regCtx, ctxIpInfo.offset), Imm(instr.decoded.length));
+        ar.mov(state.regStatus, Imm(StatusCode::success));
+
+        return StatusCode::success;
+    }
+
+    static StatusCode generateHandlerGather(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        if (instr.decoded.operand_count_visible != 3)
+        {
+            return StatusCode::invalidInstruction;
+        }
+
+        const auto& opDst = instr.operands[0];
+        const auto& opMem = instr.operands[1];
+        const auto& opMask = instr.operands[2];
+        if (opDst.type != ZYDIS_OPERAND_TYPE_REGISTER || opMem.type != ZYDIS_OPERAND_TYPE_MEMORY
+            || opMem.mem.type != ZYDIS_MEMOP_TYPE_VSIB || (opMem.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0
+            || opMask.type != ZYDIS_OPERAND_TYPE_REGISTER || !Reg{ opMask.reg.value }.isSimdFamily())
+        {
+            return StatusCode::invalidInstruction;
+        }
+
+        if (opDst.reg.value == opMask.reg.value || opDst.reg.value == opMem.mem.index || opMask.reg.value == opMem.mem.index)
+        {
+            return StatusCode::exceptionInvalidOpcode;
+        }
+
+        const auto mnemonic = instr.decoded.mnemonic;
+        const bool qwordIndex = (instr.decoded.opcode & 1) != 0;
+        const std::int32_t indexSize = qwordIndex ? 8 : 4;
+        const std::int32_t elementSize = opMem.size / 8;
+        const bool qwordElement = elementSize == 8;
+        const std::int32_t indexBits = ZydisRegisterGetWidth(state.mode, opMem.mem.index);
+        const std::int32_t count = opDst.element_count;
+
+        auto& ar = state.assembler;
+        const auto frame = state.regStackFrame;
+        const auto area = getMemoryRWArea(state);
+        const auto elementArea = area;
+        const auto indexArea = area + 64;
+        const auto offsetArea = area + 128;
+
+        const auto regDst = getRemappedReg(state, opDst.reg.value);
+        const auto regMask = getRemappedReg(state, opMask.reg.value);
+        const auto regIndex = getRemappedReg(state, opMem.mem.index);
+        const auto regBase = getRemappedReg(state, opMem.mem.base);
+
+        const auto allocateTemp = [&]() -> Result<Reg> {
+            for (const auto reg : { x86::rbx, x86::rsi, x86::rdi, x86::r14, x86::r15, x86::rbp })
+            {
+                if (std::ranges::contains(state.freeGpRegs, reg))
+                {
+                    return allocateGpReg(state, reg);
+                }
+            }
+            return allocateGpReg(state);
+        };
+
+        const auto regBits = allocateTemp();
+        if (regBits.hasError())
+        {
+            return regBits.getError();
+        }
+        const auto regCounter = allocateTemp();
+        if (regCounter.hasError())
+        {
+            return regCounter.getError();
+        }
+        const auto regIndexValue = allocateTemp();
+        if (regIndexValue.hasError())
+        {
+            return regIndexValue.getError();
+        }
+        const auto regOffsets = allocateSimdReg(state);
+        if (regOffsets.hasError())
+        {
+            return regOffsets.getError();
+        }
+
+        const auto bits32 = x86::changeRegSize(*regBits, 32);
+        const auto counter32 = x86::changeRegSize(*regCounter, 32);
+        const auto offsets = x86::changeRegSize(*regOffsets, indexBits);
+
+        ar.vmovups(x86::ptr(indexBits, frame, indexArea), regIndex);
+        for (std::int32_t i = 0; i < count; ++i)
+        {
+            ar.mov(x86::ptr(indexSize * 8, frame, offsetArea + i * indexSize), Imm(i * elementSize));
+        }
+
+        ar.emit(Instruction{ qwordElement ? ZYDIS_MNEMONIC_VMOVMSKPD : ZYDIS_MNEMONIC_VMOVMSKPS,
+                             { bits32, regMask },
+                             { ZYDIS_OPERAND_ACTION_WRITE, ZYDIS_OPERAND_ACTION_READ },
+                             { ZYDIS_OPERAND_VISIBILITY_EXPLICIT, ZYDIS_OPERAND_VISIBILITY_EXPLICIT } });
+        ar.xor_(counter32, counter32);
+
+        const auto lblLoop = ar.createLabel();
+        const auto lblNext = ar.createLabel();
+        ar.bind(lblLoop);
+        ar.bt(bits32, counter32);
+        ar.jae(lblNext);
+
+        Mem indexElement{};
+        indexElement.bitSize = static_cast<std::uint16_t>(indexSize * 8);
+        indexElement.base = frame;
+        indexElement.index = *regCounter;
+        indexElement.scale = static_cast<std::uint8_t>(indexSize);
+        indexElement.disp = indexArea;
+        if (qwordIndex)
+        {
+            ar.mov(*regIndexValue, indexElement);
+        }
+        else
+        {
+            ar.movsxd(*regIndexValue, indexElement);
+        }
+
+        {
+            CallSaveRestore callSave(state);
+            callSave.saveRaxIfNeeded();
+            callSave.saveRegsForCall();
+
+            Mem address{};
+            address.base = regBase;
+            address.index = regBase.isValid() && ZydisRegisterGetClass(regBase.value) == ZYDIS_REGCLASS_GPR32
+                ? x86::changeRegSize(*regIndexValue, 32)
+                : *regIndexValue;
+            address.scale = opMem.mem.scale;
+            address.disp = opMem.mem.disp.value;
+            emitAddressCalc(ar, x86::rdx, address);
+
+            Mem element{};
+            element.bitSize = 64;
+            element.base = frame;
+            element.index = *regCounter;
+            element.scale = static_cast<std::uint8_t>(elementSize);
+            element.disp = elementArea;
+            ar.lea(x86::r8, element);
+            ar.mov(x86::rcx, state.regCtx);
+            ar.mov(x86::r9, Imm(elementSize));
+
+            ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, -32));
+            ar.mov(x86::rax, Imm(&memory::read));
+            ar.call(x86::rax);
+            ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, 32));
+
+            callSave.restore();
+        }
+
+        ar.test(state.regStatus, state.regStatus);
+        ar.jnz(state.lblExitFailure);
+
+        ar.bind(lblNext);
+        ar.add(counter32, Imm(1));
+        ar.cmp(counter32, Imm(count));
+        ar.jb(lblLoop);
+
+        ar.vmovups(offsets, x86::ptr(indexBits, frame, offsetArea));
+
+        Mem gatherMem{};
+        gatherMem.bitSize = static_cast<std::uint16_t>(elementSize * 8);
+        gatherMem.base = frame;
+        gatherMem.index = offsets;
+        gatherMem.scale = 1;
+        gatherMem.disp = elementArea;
+        ar.emit(Instruction{ mnemonic,
+                             { regDst, gatherMem, regMask },
+                             { ZYDIS_OPERAND_ACTION_READ_CONDWRITE, ZYDIS_OPERAND_ACTION_READ, ZYDIS_OPERAND_ACTION_READWRITE },
+                             { ZYDIS_OPERAND_VISIBILITY_EXPLICIT, ZYDIS_OPERAND_VISIBILITY_EXPLICIT,
+                               ZYDIS_OPERAND_VISIBILITY_EXPLICIT } });
+
+        releaseGpReg(state, *regBits);
+        releaseGpReg(state, *regCounter);
+        releaseGpReg(state, *regIndexValue);
 
         const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
         ar.add(x86::qword_ptr(state.regCtx, ctxIpInfo.offset), Imm(instr.decoded.length));
