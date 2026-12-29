@@ -153,6 +153,8 @@ namespace zyemu::tests
                 { "x87control", ZYDIS_REGISTER_X87CONTROL },
                 { "x87status", ZYDIS_REGISTER_X87STATUS },
                 { "flags", ZYDIS_REGISTER_EFLAGS },
+                { "rip", ZYDIS_REGISTER_RIP },
+                { "mxcsr", ZYDIS_REGISTER_MXCSR },
             });
 
             std::sort(map.begin(), map.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
@@ -330,6 +332,8 @@ namespace zyemu::tests
                 return zyemu::StatusCode::exceptionIntDivideError;
             else if (str == "INT_OVERFLOW")
                 return zyemu::StatusCode::exceptionIntOverflow;
+            else if (str == "GENERAL_PROTECTION")
+                return zyemu::StatusCode::exceptionGeneralProtection;
 
             return std::nullopt;
         }
@@ -397,7 +401,7 @@ namespace zyemu::tests
                             return std::format("{} out of test memory", locationName(loc));
                         std::memset(mem, kMemoryFill, size);
                     }
-                    else
+                    else if (loc.reg != ZYDIS_REGISTER_RIP)
                     {
                         RawData zeroData(size, std::byte{});
                         if (auto status = ctx.setRegData(tid, loc.reg, zeroData); status != zyemu::StatusCode::success)
@@ -469,7 +473,9 @@ namespace zyemu::tests
             if (auto res = ctx.getRegValue(tid, x86::rip, rip); res != zyemu::StatusCode::success)
                 return std::format("get rip failed, status {}", static_cast<std::uint32_t>(res));
 
-            if (rip != enc.rip + enc.bytes.size())
+            const bool ripIsOutput =
+                std::ranges::any_of(enc.outputs, [](const Location& loc) { return loc.reg == ZYDIS_REGISTER_RIP; });
+            if (!ripIsOutput && rip != enc.rip + enc.bytes.size())
                 return std::format("rip expected 0x{:X}, got 0x{:X}", enc.rip + enc.bytes.size(), rip);
 
             for (std::size_t i = 0; i < enc.outputs.size(); ++i)
