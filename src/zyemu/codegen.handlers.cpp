@@ -1412,9 +1412,15 @@ namespace zyemu::codegen
     {
         for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
         {
-            if (instr.operands[i].type == ZYDIS_OPERAND_TYPE_MEMORY && instr.operands[i].mem.type == ZYDIS_MEMOP_TYPE_VSIB)
+            const auto& op = instr.operands[i];
+            if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.type == ZYDIS_MEMOP_TYPE_VSIB)
             {
                 return generateHandlerGather(state, instr);
+            }
+            if (op.type == ZYDIS_OPERAND_TYPE_REGISTER && ZydisRegisterGetClass(op.reg.value) == ZYDIS_REGCLASS_IP
+                && (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0)
+            {
+                return StatusCode::invalidInstruction;
             }
         }
 
@@ -3084,6 +3090,124 @@ namespace zyemu::codegen
         return StatusCode::success;
     }
 
+    static StatusCode generateHandlerIret(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        const ZydisDecodedOperand* frameOp = nullptr;
+        for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
+        {
+            if (instr.operands[i].type == ZYDIS_OPERAND_TYPE_MEMORY)
+            {
+                frameOp = &instr.operands[i];
+            }
+        }
+        if (frameOp == nullptr || frameOp->size % 5 != 0)
+        {
+            return StatusCode::invalidInstruction;
+        }
+
+        auto& ar = state.assembler;
+        const auto baseReg = state.regCtx;
+        const auto width = static_cast<std::int32_t>(frameOp->size / 5);
+        const auto slotSize = width / 8;
+        const auto regSp = getRemappedReg(state, ZYDIS_REGISTER_RSP);
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+        const auto ctxFlagsInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RFLAGS);
+
+        Mem frame{};
+        frame.base = regSp;
+        frame.bitSize = frameOp->size;
+        if (auto status = performMemoryRead(state, frame, frame.bitSize); status != StatusCode::success)
+        {
+            return status;
+        }
+
+        const auto buffer = getMemoryRWArea(state);
+        const auto slotMem = [&](std::int32_t index, std::int32_t bitSize) {
+            return x86::ptr(bitSize, state.regStackFrame, buffer + index * slotSize);
+        };
+
+        sfl::static_vector<Reg, 4> temps;
+        for (std::size_t i = 0; i < 4; ++i)
+        {
+            const auto reg = allocateGpReg(state);
+            if (reg.hasError())
+            {
+                return reg.getError();
+            }
+            temps.push_back(*reg);
+        }
+        const auto regValue = temps[0];
+        const auto regImage = x86::changeRegSize(temps[1], 32);
+        const auto regFlags = x86::changeRegSize(temps[2], 32);
+        const auto regMask = x86::changeRegSize(temps[3], 32);
+        const auto value32 = x86::changeRegSize(regValue, 32);
+
+        const auto loadSlot = [&](Reg dst, std::int32_t index) {
+            if (width == 64)
+            {
+                ar.mov(x86::changeRegSize(dst, 64), slotMem(index, 64));
+            }
+            else if (width == 32)
+            {
+                ar.mov(x86::changeRegSize(dst, 32), slotMem(index, 32));
+            }
+            else
+            {
+                ar.movzx(x86::changeRegSize(dst, 32), slotMem(index, 16));
+            }
+        };
+
+        const auto lblGp = ar.createLabel();
+        for (const std::int32_t index : { 1, 4 })
+        {
+            ar.movzx(value32, slotMem(index, 16));
+            ar.and_(value32, Imm(3));
+            ar.cmp(value32, Imm(3));
+            ar.jnz(lblGp);
+        }
+
+        constexpr std::uint32_t kIretFlags = ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_AF | ZYDIS_CPUFLAG_ZF
+            | ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_TF | ZYDIS_CPUFLAG_DF | ZYDIS_CPUFLAG_OF | ZYDIS_CPUFLAG_NT | ZYDIS_CPUFLAG_RF
+            | ZYDIS_CPUFLAG_AC | ZYDIS_CPUFLAG_ID;
+        const std::uint32_t flagsMask = width == 16 ? (kIretFlags & 0xFFFF) : kIretFlags;
+
+        const auto lblNoIf = ar.createLabel();
+        loadSlot(regImage, 2);
+        ar.mov(regFlags, x86::dword_ptr(baseReg, ctxFlagsInfo.offset));
+        ar.mov(regMask, Imm(flagsMask));
+        ar.mov(value32, regFlags);
+        ar.and_(value32, Imm(0x3000));
+        ar.cmp(value32, Imm(0x3000));
+        ar.jnz(lblNoIf);
+        ar.or_(regMask, Imm(static_cast<std::int32_t>(ZYDIS_CPUFLAG_IF)));
+        ar.bind(lblNoIf);
+        ar.and_(regImage, regMask);
+        ar.not_(regMask);
+        ar.and_(regFlags, regMask);
+        ar.or_(regFlags, regImage);
+        ar.mov(x86::dword_ptr(baseReg, ctxFlagsInfo.offset), regFlags);
+
+        for (const auto [seg, index] : { std::pair{ ZYDIS_REGISTER_CS, 1 }, std::pair{ ZYDIS_REGISTER_SS, 4 } })
+        {
+            ar.movzx(value32, slotMem(index, 16));
+            ar.mov(getSegmentSelectorMem(state, seg), x86::changeRegSize(regValue, 16));
+        }
+
+        loadSlot(regValue, 0);
+        ar.mov(x86::qword_ptr(baseReg, ctxIpInfo.offset), regValue);
+        loadSlot(regSp, 3);
+
+        for (const auto reg : temps)
+        {
+            releaseGpReg(state, reg);
+        }
+
+        ar.mov(state.regStatus, Imm(StatusCode::success));
+        emitFaultPath(state, lblGp, StatusCode::exceptionGeneralProtection);
+
+        return StatusCode::success;
+    }
+
     static StatusCode generateHandlerMovs(GeneratorState& state, const DecodedInstruction& instr)
     {
         if (instr.decoded.operand_count_visible != 0)
@@ -3351,6 +3475,9 @@ namespace zyemu::codegen
 
         assignHandler(ZYDIS_MNEMONIC_CALL, generateHandlerCall);
         assignHandler(ZYDIS_MNEMONIC_RET, generateHandlerRet);
+        assignHandler(ZYDIS_MNEMONIC_IRET, generateHandlerIret);
+        assignHandler(ZYDIS_MNEMONIC_IRETD, generateHandlerIret);
+        assignHandler(ZYDIS_MNEMONIC_IRETQ, generateHandlerIret);
 
         assignHandler(ZYDIS_MNEMONIC_PUSH, generateHandlerPush);
         assignHandler(ZYDIS_MNEMONIC_POP, generateHandlerPop);

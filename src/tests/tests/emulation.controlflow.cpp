@@ -2,6 +2,8 @@
 #include "testing.hpp"
 
 #include <array>
+#include <cstring>
+#include <span>
 #include <string>
 #include <zyemu/zyemu.hpp>
 
@@ -315,6 +317,82 @@ namespace zyemu::tests
 
         ASSERT_EQ(ctx.getRegValue(th1, x86::rsp, regSp), zyemu::StatusCode::success);
         ASSERT_EQ(regSp, memory::kStackBase + 0x08 + kImm);
+    }
+
+    static void runInterruptReturn(
+        std::span<const std::uint8_t> code, std::size_t slotSize, std::uint64_t imageFlags, std::uint16_t cs,
+        StatusCode expectedStatus)
+    {
+        constexpr std::uint64_t kTarget = kBase + 0x100;
+        constexpr std::uint64_t kNewStack = memory::kStackBase + 0x80;
+        constexpr std::uint16_t kSs = 0x2B;
+        constexpr std::uint64_t kInitialFlags = 0x202;
+
+        std::memcpy(memory::kShellCode, code.data(), code.size());
+        const std::array<std::uint64_t, 5> slots{ kTarget, cs, imageFlags, kNewStack, kSs };
+        auto* frame = memory::kStackSpace + memory::kStackBaseOffset;
+        for (std::size_t i = 0; i < slots.size(); ++i)
+        {
+            std::memcpy(frame + i * slotSize, &slots[i], slotSize);
+        }
+
+        zyemu::Context ctx{};
+        ASSERT_EQ(ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64), StatusCode::success);
+        ctx.setMemReadHandler(memory::readHandler, nullptr);
+        ctx.setMemWriteHandler(memory::writeHandler, nullptr);
+        auto th = ctx.createThread();
+        ASSERT_EQ(ctx.setRegValue(th, x86::rip, kBase), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(th, x86::rsp, memory::kStackBase), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(th, x86::rflags, kInitialFlags), StatusCode::success);
+
+        ASSERT_EQ(ctx.step(th), expectedStatus);
+
+        std::uint64_t rip{}, rsp{}, flags{};
+        std::uint16_t csOut{}, ssOut{};
+        ASSERT_EQ(ctx.getRegValue(th, x86::rip, rip), StatusCode::success);
+        ASSERT_EQ(ctx.getRegValue(th, x86::rsp, rsp), StatusCode::success);
+        ASSERT_EQ(ctx.getRegValue(th, x86::rflags, flags), StatusCode::success);
+        ASSERT_EQ(ctx.getRegValue(th, x86::cs, csOut), StatusCode::success);
+        ASSERT_EQ(ctx.getRegValue(th, x86::ss, ssOut), StatusCode::success);
+
+        if (expectedStatus != StatusCode::success)
+        {
+            ASSERT_EQ(rip, kBase);
+            ASSERT_EQ(rsp, memory::kStackBase);
+            ASSERT_EQ(flags, kInitialFlags);
+            ASSERT_EQ(csOut, std::uint16_t{ 0 });
+            return;
+        }
+
+        ASSERT_EQ(rip, kTarget);
+        ASSERT_EQ(rsp, kNewStack);
+        ASSERT_EQ(csOut, cs);
+        ASSERT_EQ(ssOut, kSs);
+        ASSERT_EQ(flags, (imageFlags & 0xFD5) | 0x202);
+    }
+
+    TEST(EmulationTests, testIretq)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x48, 0xCF });
+        runInterruptReturn(code, 8, 0x0C5, 0x33, StatusCode::success);
+    }
+
+    TEST(EmulationTests, testIretd)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0xCF });
+        runInterruptReturn(code, 4, 0x8C1, 0x23, StatusCode::success);
+    }
+
+    TEST(EmulationTests, testIretKeepsInterruptFlagAtIopl0)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x48, 0xCF });
+        runInterruptReturn(code, 8, 0x041, 0x33, StatusCode::success);
+    }
+
+    TEST(EmulationTests, testIretToKernelSelectorFaults)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x48, 0xCF });
+        runInterruptReturn(code, 8, 0x246, 0x10, StatusCode::exceptionGeneralProtection);
     }
 
 } // namespace zyemu::tests
