@@ -1945,6 +1945,89 @@ namespace zyemu::codegen
         return StatusCode::success;
     }
 
+    static StatusCode generateHandlerLoop(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        auto& ar = state.assembler;
+
+        const auto baseReg = state.regCtx;
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+        const auto ctxFlagsInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RFLAGS);
+        const auto mnemonic = instr.decoded.mnemonic;
+
+        Reg guestCount{};
+        for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
+        {
+            const auto& op = instr.operands[i];
+            if (op.type == ZYDIS_OPERAND_TYPE_REGISTER && Reg{ op.reg.value }.isGpFamily())
+            {
+                guestCount = Reg{ op.reg.value };
+                break;
+            }
+        }
+        if (!guestCount.isValid())
+        {
+            return StatusCode::invalidInstruction;
+        }
+
+        const auto target = loadOperand(state, instr, 0);
+        if (target.hasError())
+        {
+            return target.getError();
+        }
+
+        const auto regNext = allocateGpReg(state);
+        if (regNext.hasError())
+        {
+            return regNext.getError();
+        }
+
+        const auto regCount = getRemappedReg(state, guestCount);
+        const auto regCount64 = x86::changeRegSize(regCount, 64);
+        const auto lblDone = ar.createLabel();
+
+        ar.mov(*regNext, x86::qword_ptr(baseReg, ctxIpInfo.offset));
+        ar.lea(*regNext, x86::qword_ptr(*regNext, instr.decoded.length));
+
+        const bool decrements =
+            mnemonic == ZYDIS_MNEMONIC_LOOP || mnemonic == ZYDIS_MNEMONIC_LOOPE || mnemonic == ZYDIS_MNEMONIC_LOOPNE;
+        if (decrements)
+        {
+            ar.lea(regCount, x86::qword_ptr(regCount64, -1));
+        }
+
+        ar.test(regCount, regCount);
+        if (decrements)
+        {
+            ar.jz(lblDone);
+        }
+        else
+        {
+            ar.jnz(lblDone);
+        }
+
+        if (mnemonic == ZYDIS_MNEMONIC_LOOPE || mnemonic == ZYDIS_MNEMONIC_LOOPNE)
+        {
+            ar.test(x86::dword_ptr(baseReg, ctxFlagsInfo.offset), Imm(static_cast<std::int32_t>(ZYDIS_CPUFLAG_ZF)));
+            if (mnemonic == ZYDIS_MNEMONIC_LOOPE)
+            {
+                ar.jz(lblDone);
+            }
+            else
+            {
+                ar.jnz(lblDone);
+            }
+        }
+
+        ar.mov(*regNext, *target);
+        ar.bind(lblDone);
+        ar.mov(x86::qword_ptr(baseReg, ctxIpInfo.offset), *regNext);
+        releaseGpReg(state, *regNext);
+
+        ar.mov(state.regStatus, Imm(StatusCode::success));
+
+        return StatusCode::success;
+    }
+
     static StatusCode generateHandlerJmp(GeneratorState& state, const DecodedInstruction& instr)
     {
         auto& ar = state.assembler;
@@ -3087,6 +3170,13 @@ namespace zyemu::codegen
         assignHandler(ZYDIS_MNEMONIC_POP, generateHandlerPop);
 
         assignHandler(ZYDIS_MNEMONIC_JMP, generateHandlerJmp);
+
+        assignHandler(ZYDIS_MNEMONIC_LOOP, generateHandlerLoop);
+        assignHandler(ZYDIS_MNEMONIC_LOOPE, generateHandlerLoop);
+        assignHandler(ZYDIS_MNEMONIC_LOOPNE, generateHandlerLoop);
+        assignHandler(ZYDIS_MNEMONIC_JCXZ, generateHandlerLoop);
+        assignHandler(ZYDIS_MNEMONIC_JECXZ, generateHandlerLoop);
+        assignHandler(ZYDIS_MNEMONIC_JRCXZ, generateHandlerLoop);
 
         assignHandler(ZYDIS_MNEMONIC_JO, generateHandlerJcc<ZYDIS_MNEMONIC_CMOVO>);
         assignHandler(ZYDIS_MNEMONIC_JNO, generateHandlerJcc<ZYDIS_MNEMONIC_CMOVNO>);
