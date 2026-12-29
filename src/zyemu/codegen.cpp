@@ -1037,6 +1037,21 @@ namespace zyemu::codegen
                 }
                 break;
             }
+            case ZYDIS_MNEMONIC_VMASKMOVPS:
+            case ZYDIS_MNEMONIC_VMASKMOVPD:
+            case ZYDIS_MNEMONIC_VPMASKMOVD:
+            case ZYDIS_MNEMONIC_VPMASKMOVQ:
+            {
+                for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
+                {
+                    auto& op = instr.operands[i];
+                    if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && (op.actions & ZYDIS_OPERAND_ACTION_WRITE) != 0)
+                    {
+                        op.actions = ZYDIS_OPERAND_ACTION_CONDWRITE;
+                    }
+                }
+                break;
+            }
         }
 
         // Adjust rip-rel memory operands to have absolute immediate.
