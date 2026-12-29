@@ -401,6 +401,13 @@ namespace zyemu::tests
                             return std::format("{} out of test memory", locationName(loc));
                         std::memset(mem, kMemoryFill, size);
                     }
+                    else if (loc.reg == ZYDIS_REGISTER_X87CONTROL)
+                    {
+                        if (auto status = ctx.setRegValue(tid, ZYDIS_REGISTER_X87CONTROL, std::uint16_t{ 0x037F });
+                            status != zyemu::StatusCode::success)
+                            return std::format(
+                                "reset {} failed, status {}", locationName(loc), static_cast<std::uint32_t>(status));
+                    }
                     else if (loc.reg != ZYDIS_REGISTER_RIP)
                     {
                         RawData zeroData(size, std::byte{});
