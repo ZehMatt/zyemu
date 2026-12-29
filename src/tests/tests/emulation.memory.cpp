@@ -419,4 +419,46 @@ namespace zyemu::tests
         ASSERT_EQ(static_cast<std::uint8_t>(rax), testValue);
     }
 
+    TEST(EmulationTests, testCmpxchg16bMemory)
+    {
+        constexpr std::uint8_t code[] = {
+            0xF0, 0x49, 0x0F, 0xC7, 0x0B, // lock cmpxchg16b [r11]
+            0x49, 0x0F, 0xC7, 0x0B,       // cmpxchg16b [r11]
+        };
+        std::memcpy(memory::kShellCode, code, sizeof(code));
+        std::uint64_t data[] = { 11, 22 };
+        auto* const dst = memory::kStackSpace + memory::kStackBaseOffset;
+        std::memcpy(dst, data, sizeof(data));
+
+        Context ctx{};
+        ctx.setMode(ZYDIS_MACHINE_MODE_LONG_64);
+        ctx.setMemReadHandler(memory::readHandler, nullptr);
+        ctx.setMemWriteHandler(memory::writeHandler, nullptr);
+        auto thread = ctx.createThread();
+        ASSERT_EQ(ctx.setRegValue(thread, x86::rip, memory::kShellCodeBaseAddress), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(thread, x86::r11, memory::kStackBase), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(thread, x86::rax, std::uint64_t{ 0 }), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(thread, x86::rdx, std::uint64_t{ 0 }), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(thread, x86::rbx, std::uint64_t{ 33 }), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(thread, x86::rcx, std::uint64_t{ 44 }), StatusCode::success);
+
+        // A mismatch loads both halves into RDX:RAX. The retry must succeed.
+        for (const bool match : { false, true })
+        {
+            ASSERT_EQ(ctx.step(thread), StatusCode::success);
+            std::uint64_t lo{}, hi{}, flags{}, ip{};
+            ASSERT_EQ(ctx.getRegValue(thread, x86::rax, lo), StatusCode::success);
+            ASSERT_EQ(ctx.getRegValue(thread, x86::rdx, hi), StatusCode::success);
+            ASSERT_EQ(ctx.getRegValue(thread, x86::rflags, flags), StatusCode::success);
+            ASSERT_EQ(ctx.getRegValue(thread, x86::rip, ip), StatusCode::success);
+            ASSERT_EQ(lo, 11ULL);
+            ASSERT_EQ(hi, 22ULL);
+            ASSERT_EQ((flags & 0x40) != 0, match);
+            ASSERT_EQ(ip, memory::kShellCodeBaseAddress + (match ? sizeof(code) : 5));
+            std::memcpy(data, dst, sizeof(data));
+            ASSERT_EQ(data[0], match ? 33ULL : 11ULL);
+            ASSERT_EQ(data[1], match ? 44ULL : 22ULL);
+        }
+    }
+
 } // namespace zyemu::tests
