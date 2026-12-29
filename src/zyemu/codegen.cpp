@@ -1018,21 +1018,7 @@ namespace zyemu::codegen
         // Handle some Zydis inaccuracies, before extracting the information.
         switch (instr.decoded.mnemonic)
         {
-            case ZYDIS_MNEMONIC_BSR:
-            case ZYDIS_MNEMONIC_BSF:
-            {
-                // Mark first operand as conditional write given that if source is zero the operand will
-                // not be written.
-                if (instr.decoded.operand_count > 0)
-                {
-                    instr.operands[0].actions = ZYDIS_OPERAND_ACTION_CONDWRITE;
-                }
-                break;
-            }
-            case ZYDIS_MNEMONIC_CVTSD2SS:
-            case ZYDIS_MNEMONIC_CVTSS2SD:
-            case ZYDIS_MNEMONIC_RCPPS:
-            case ZYDIS_MNEMONIC_RCPSS:
+            case ZYDIS_MNEMONIC_CVTPI2PS:
             {
                 // First operand is partial write so we need to add read.
                 if (instr.decoded.operand_count > 0)
@@ -1041,7 +1027,6 @@ namespace zyemu::codegen
                 }
                 break;
             }
-            case ZYDIS_MNEMONIC_MOVSS:
             case ZYDIS_MNEMONIC_MOVSD:
             {
                 if (instr.decoded.operand_count > 1 && instr.operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER
