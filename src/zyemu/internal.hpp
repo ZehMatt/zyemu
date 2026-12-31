@@ -223,6 +223,8 @@ namespace zyemu
             sfl::segmented_vector<ThreadData, 16> threads{};
             std::array<InstructionHookEntry, ZYDIS_MNEMONIC_MAX_VALUE + 1> instrHooks{};
 
+            void* userData{};
+
             MemoryReadHandler memReadHandler{};
             void* memReadUserData{};
 

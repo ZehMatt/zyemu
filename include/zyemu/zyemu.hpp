@@ -29,9 +29,19 @@ namespace zyemu
 
         StatusCode setCpuModel(CpuModel model);
 
-        void setMemReadHandler(MemoryReadHandler callback, void* userData);
+        // Assigns user data to this context.
+        void setUserData(void* userData);
 
-        void setMemWriteHandler(MemoryWriteHandler callback, void* userData);
+        // Retrieves user data for this context.
+        void* getUserData() const;
+
+        // Register a memory read handler for this context, the optional user data will be passed when called, the handler will
+        // not pass the context user data. The registered handler will take priority over mapped memory.
+        void setMemReadHandler(MemoryReadHandler callback, void* userData = nullptr);
+
+        // Register a memory write handler for this context, the optional user data will be passed when called, the handler will
+        // not pass the context user data. The registered handler will take priority over mapped memory.
+        void setMemWriteHandler(MemoryWriteHandler callback, void* userData = nullptr);
 
         void clearCodeCache();
 

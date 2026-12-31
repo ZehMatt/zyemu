@@ -90,13 +90,23 @@ namespace zyemu
         return StatusCode::success;
     }
 
-    void Context::setMemReadHandler(MemoryReadHandler callback, void* userData)
+    void Context::setUserData(void* userData)
+    {
+        state->userData = userData;
+    }
+
+    void* Context::getUserData() const
+    {
+        return state->userData;
+    }
+
+    void Context::setMemReadHandler(MemoryReadHandler callback, void* userData /*= nullptr*/)
     {
         state->memReadHandler = callback;
         state->memReadUserData = userData;
     }
 
-    void Context::setMemWriteHandler(MemoryWriteHandler callback, void* userData)
+    void Context::setMemWriteHandler(MemoryWriteHandler callback, void* userData /*= nullptr*/)
     {
         state->memWriteHandler = callback;
         state->memWriteUserData = userData;
