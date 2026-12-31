@@ -319,10 +319,10 @@ namespace zyemu
     }
 
     using MemoryReadHandler = StatusCode(ZYEMU_FASTCALL*)(
-        ThreadId tid, uint64_t address, void* buffer, size_t length, void* userData);
+        class Context& ctx, ThreadId tid, uint64_t address, void* buffer, size_t length, void* userData);
 
     using MemoryWriteHandler = StatusCode(ZYEMU_FASTCALL*)(
-        ThreadId tid, uint64_t address, const void* buffer, size_t length, void* userData);
+        class Context& ctx, ThreadId tid, uint64_t address, const void* buffer, size_t length, void* userData);
 
     using InstructionHook = StatusCode(ZYEMU_FASTCALL*)(class Context& ctx, ThreadId tid, uint64_t ip, void* userData);
 

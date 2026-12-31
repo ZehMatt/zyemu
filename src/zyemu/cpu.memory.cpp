@@ -309,7 +309,7 @@ namespace zyemu::memory
     {
         if (state->memReadHandler != nullptr)
         {
-            return state->memReadHandler(tid, address, buffer, length, state->memReadUserData);
+            return state->memReadHandler(*state->owner, tid, address, buffer, length, state->memReadUserData);
         }
 
         return readInternal(state, address, buffer, length, required);
@@ -320,7 +320,7 @@ namespace zyemu::memory
     {
         if (state->memWriteHandler != nullptr)
         {
-            return state->memWriteHandler(tid, address, buffer, length, state->memWriteUserData);
+            return state->memWriteHandler(*state->owner, tid, address, buffer, length, state->memWriteUserData);
         }
 
         return writeInternal(state, address, buffer, length, required);

@@ -18,12 +18,13 @@ namespace zyemu::benchmarks
 
     static void BM_Part_FetchInstruction(State& state)
     {
+        Context ctx;
         const MemoryReadHandler handler = readHandler;
         std::array<std::byte, 16> buffer{};
 
         while (state.keepRunning())
         {
-            doNotOptimize(handler(ThreadId{}, kCodeBase, buffer.data(), 8, nullptr));
+            doNotOptimize(handler(ctx, ThreadId{}, kCodeBase, buffer.data(), 8, nullptr));
             clobberMemory();
         }
     }

@@ -48,8 +48,8 @@ namespace
         }
     };
 
-    zyemu::StatusCode ZYEMU_FASTCALL
-        onRead(zyemu::ThreadId tid, std::uint64_t address, void* buffer, std::size_t length, void* userData)
+    zyemu::StatusCode ZYEMU_FASTCALL onRead(
+        zyemu::Context& ctx, zyemu::ThreadId tid, std::uint64_t address, void* buffer, std::size_t length, void* userData)
     {
         auto* memory = static_cast<GuestMemory*>(userData);
         auto* src = memory->translate(address, length);
@@ -66,8 +66,8 @@ namespace
         return zyemu::StatusCode::success;
     }
 
-    zyemu::StatusCode ZYEMU_FASTCALL
-        onWrite(zyemu::ThreadId tid, std::uint64_t address, const void* buffer, std::size_t length, void* userData)
+    zyemu::StatusCode ZYEMU_FASTCALL onWrite(
+        zyemu::Context& ctx, zyemu::ThreadId tid, std::uint64_t address, const void* buffer, std::size_t length, void* userData)
     {
         auto* memory = static_cast<GuestMemory*>(userData);
         auto* dst = memory->translate(address, length);
