@@ -68,6 +68,10 @@ namespace zyemu
             return getRegData(tid, reg, std::as_writable_bytes(std::span{ &value, 1 }));
         }
 
+        StatusCode setSegmentBase(ThreadId tid, x86::Seg seg, std::uint64_t base);
+
+        Result<std::uint64_t> getSegmentBase(ThreadId tid, x86::Seg seg);
+
         StatusCode step(ThreadId tid);
 
         StatusCode mapMemory(std::uint64_t address, std::size_t size, MemoryProtection protection);

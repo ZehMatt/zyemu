@@ -323,6 +323,51 @@ namespace zyemu
         return StatusCode::success;
     }
 
+    StatusCode Context::setSegmentBase(ThreadId tid, x86::Seg seg, std::uint64_t base)
+    {
+        auto* th = getThread(state, tid);
+        if (!th)
+        {
+            return StatusCode::invalidThread;
+        }
+
+        switch (seg.value)
+        {
+            case ZYDIS_REGISTER_FS:
+                th->context.fsBase = base;
+                return StatusCode::success;
+            case ZYDIS_REGISTER_GS:
+                th->context.gsBase = base;
+                return StatusCode::success;
+            default:
+                return StatusCode::invalidSegment;
+        }
+    }
+
+    Result<std::uint64_t> Context::getSegmentBase(ThreadId tid, x86::Seg seg)
+    {
+        auto* th = getThread(state, tid);
+        if (!th)
+        {
+            return StatusCode::invalidThread;
+        }
+
+        switch (seg.value)
+        {
+            case ZYDIS_REGISTER_FS:
+                return th->context.fsBase;
+            case ZYDIS_REGISTER_GS:
+                return th->context.gsBase;
+            case ZYDIS_REGISTER_ES:
+            case ZYDIS_REGISTER_CS:
+            case ZYDIS_REGISTER_SS:
+            case ZYDIS_REGISTER_DS:
+                return std::uint64_t{ 0 };
+            default:
+                return StatusCode::invalidSegment;
+        }
+    }
+
     using DecodedInstructionData = std::pair<InstructionData, ZydisMnemonic>;
 
     static Result<DecodedInstructionData> getInstructionData(CPUState* state, ThreadId tid, std::uint64_t address)
