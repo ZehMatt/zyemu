@@ -18,7 +18,7 @@
 
 namespace zyemu::codegen
 {
-    BodyGeneratorHandler getBodyGenerator(ZydisMnemonic mnemonic);
+    BodyGeneratorHandler getBodyGenerator(const DecodedInstruction& instr);
 
     static inline std::span<const Reg> getLargestAvailableSimdRegs() noexcept
     {
@@ -923,7 +923,7 @@ namespace zyemu::codegen
 
     static StatusCode generateHandlerBody(GeneratorState& state, const DecodedInstruction& instr)
     {
-        auto generator = getBodyGenerator(instr.decoded.mnemonic);
+        auto generator = getBodyGenerator(instr);
         if (!generator)
         {
             return StatusCode::invalidInstruction;

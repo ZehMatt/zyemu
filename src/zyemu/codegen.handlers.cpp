@@ -1407,17 +1407,12 @@ namespace zyemu::codegen
         return StatusCode::success;
     }
 
-    static StatusCode generateHandlerGather(GeneratorState& state, const DecodedInstruction& instr);
 
     static StatusCode generateHandlerGeneric(GeneratorState& state, const DecodedInstruction& instr)
     {
         for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
         {
             const auto& op = instr.operands[i];
-            if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.type == ZYDIS_MEMOP_TYPE_VSIB)
-            {
-                return generateHandlerGather(state, instr);
-            }
             if (op.type == ZYDIS_OPERAND_TYPE_REGISTER && ZydisRegisterGetClass(op.reg.value) == ZYDIS_REGCLASS_IP
                 && (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0)
             {
@@ -3540,8 +3535,18 @@ namespace zyemu::codegen
         return handlers;
     });
 
-    BodyGeneratorHandler getBodyGenerator(ZydisMnemonic mnemonic)
+    BodyGeneratorHandler getBodyGenerator(const DecodedInstruction& instr)
     {
+        for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
+        {
+            const auto& op = instr.operands[i];
+            if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.type == ZYDIS_MEMOP_TYPE_VSIB)
+            {
+                return generateHandlerGather;
+            }
+        }
+
+        const auto mnemonic = instr.decoded.mnemonic;
         if (mnemonic <= ZYDIS_MNEMONIC_MAX_VALUE)
         {
             return kBodyHandlers[static_cast<std::size_t>(mnemonic)];
