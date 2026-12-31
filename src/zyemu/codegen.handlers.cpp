@@ -3275,6 +3275,87 @@ namespace zyemu::codegen
         return StatusCode::success;
     }
 
+    static constexpr std::array<ZydisRegister, 8> kPushAllRegs32 = {
+        ZYDIS_REGISTER_EAX, ZYDIS_REGISTER_ECX, ZYDIS_REGISTER_EDX, ZYDIS_REGISTER_EBX,
+        ZYDIS_REGISTER_ESP, ZYDIS_REGISTER_EBP, ZYDIS_REGISTER_ESI, ZYDIS_REGISTER_EDI,
+    };
+
+    static constexpr std::array<ZydisRegister, 8> kPushAllRegs16 = {
+        ZYDIS_REGISTER_AX, ZYDIS_REGISTER_CX, ZYDIS_REGISTER_DX, ZYDIS_REGISTER_BX,
+        ZYDIS_REGISTER_SP, ZYDIS_REGISTER_BP, ZYDIS_REGISTER_SI, ZYDIS_REGISTER_DI,
+    };
+
+    static StatusCode generateHandlerPushAll(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        auto& ar = state.assembler;
+        const auto width = static_cast<std::int32_t>(instr.decoded.operand_width);
+        const auto slotSize = width / 8;
+        const auto frameSize = slotSize * 8;
+        const auto& regs = width == 16 ? kPushAllRegs16 : kPushAllRegs32;
+        const auto buffer = getMemoryRWArea(state);
+        const auto regSp = getRemappedReg(state, ZYDIS_REGISTER_ESP);
+
+        for (std::size_t i = 0; i < regs.size(); ++i)
+        {
+            const auto slot = static_cast<std::int32_t>(regs.size() - 1 - i) * slotSize;
+            ar.mov(x86::ptr(width, state.regStackFrame, buffer + slot), getRemappedReg(state, regs[i]));
+        }
+
+        Mem frame{};
+        frame.base = regSp;
+        frame.disp = -frameSize;
+        frame.bitSize = static_cast<std::uint16_t>(frameSize * 8);
+        if (auto status = performBufferWrite(state, frame, frame.bitSize); status != StatusCode::success)
+        {
+            return status;
+        }
+
+        ar.sub(regSp, Imm(frameSize));
+
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+        ar.add(x86::qword_ptr(state.regCtx, ctxIpInfo.offset), Imm(instr.decoded.length));
+        ar.mov(state.regStatus, Imm(StatusCode::success));
+
+        return StatusCode::success;
+    }
+
+    static StatusCode generateHandlerPopAll(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        auto& ar = state.assembler;
+        const auto width = static_cast<std::int32_t>(instr.decoded.operand_width);
+        const auto slotSize = width / 8;
+        const auto frameSize = slotSize * 8;
+        const auto& regs = width == 16 ? kPushAllRegs16 : kPushAllRegs32;
+        const auto buffer = getMemoryRWArea(state);
+        const auto regSp = getRemappedReg(state, ZYDIS_REGISTER_ESP);
+
+        Mem frame{};
+        frame.base = regSp;
+        frame.bitSize = static_cast<std::uint16_t>(frameSize * 8);
+        if (auto status = performMemoryRead(state, frame, frame.bitSize); status != StatusCode::success)
+        {
+            return status;
+        }
+
+        for (std::size_t i = 0; i < regs.size(); ++i)
+        {
+            if (ZydisRegisterGetLargestEnclosing(state.mode, regs[i]) == ZYDIS_REGISTER_ESP)
+            {
+                continue;
+            }
+            const auto slot = static_cast<std::int32_t>(regs.size() - 1 - i) * slotSize;
+            ar.mov(getRemappedReg(state, regs[i]), x86::ptr(width, state.regStackFrame, buffer + slot));
+        }
+
+        ar.add(regSp, Imm(frameSize));
+
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+        ar.add(x86::qword_ptr(state.regCtx, ctxIpInfo.offset), Imm(instr.decoded.length));
+        ar.mov(state.regStatus, Imm(StatusCode::success));
+
+        return StatusCode::success;
+    }
+
     static StatusCode generateHandlerMovs(GeneratorState& state, const DecodedInstruction& instr)
     {
         if (instr.decoded.operand_count_visible != 0)
@@ -3539,6 +3620,11 @@ namespace zyemu::codegen
         assignHandler(ZYDIS_MNEMONIC_POPF, generateHandlerPopFlags);
         assignHandler(ZYDIS_MNEMONIC_POPFD, generateHandlerPopFlags);
         assignHandler(ZYDIS_MNEMONIC_POPFQ, generateHandlerPopFlags);
+
+        assignHandler(ZYDIS_MNEMONIC_PUSHA, generateHandlerPushAll);
+        assignHandler(ZYDIS_MNEMONIC_PUSHAD, generateHandlerPushAll);
+        assignHandler(ZYDIS_MNEMONIC_POPA, generateHandlerPopAll);
+        assignHandler(ZYDIS_MNEMONIC_POPAD, generateHandlerPopAll);
 
         assignHandler(ZYDIS_MNEMONIC_CALL, generateHandlerCall);
         assignHandler(ZYDIS_MNEMONIC_RET, generateHandlerRet);

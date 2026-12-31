@@ -13,6 +13,10 @@ namespace zyemu::tests
         constexpr std::uint32_t kCode32 = static_cast<std::uint32_t>(memory::kShellCodeBaseAddress);
         constexpr std::uint32_t kStack32 = static_cast<std::uint32_t>(memory::kStackBase);
 
+        constexpr std::array<Reg, 8> kPushAllOrder = {
+            x86::eax, x86::ecx, x86::edx, x86::ebx, x86::esp, x86::ebp, x86::esi, x86::edi,
+        };
+
         struct Machine32
         {
             Context ctx{};
@@ -70,6 +74,85 @@ namespace zyemu::tests
 
         ASSERT_EQ(m.ctx.step(m.tid), StatusCode::success);
         ASSERT_EQ(m.reg(x86::eax), value);
+    }
+
+    TEST(Mode32Tests, pushad)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x60 });
+        Machine32 m(code);
+        for (std::size_t i = 0; i < kPushAllOrder.size(); ++i)
+        {
+            if (kPushAllOrder[i] != x86::esp)
+            {
+                m.setReg(kPushAllOrder[i], 0x11111111u * static_cast<std::uint32_t>(i + 1));
+            }
+        }
+
+        ASSERT_EQ(m.ctx.step(m.tid), StatusCode::success);
+        ASSERT_EQ(m.reg(x86::esp), kStack32 - 32);
+        ASSERT_EQ(m.reg(Reg{ ZYDIS_REGISTER_EIP }), kCode32 + 1);
+
+        for (std::size_t i = 0; i < kPushAllOrder.size(); ++i)
+        {
+            std::uint32_t pushed{};
+            std::memcpy(&pushed, stackAt(kStack32 - 32 + static_cast<std::uint32_t>(7 - i) * 4), sizeof(pushed));
+            const auto expected = kPushAllOrder[i] == x86::esp ? kStack32 : 0x11111111u * static_cast<std::uint32_t>(i + 1);
+            ASSERT_EQ(pushed, expected);
+        }
+    }
+
+    TEST(Mode32Tests, popad)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x61 });
+        Machine32 m(code);
+        for (std::size_t i = 0; i < kPushAllOrder.size(); ++i)
+        {
+            const auto value = 0x10101010u * static_cast<std::uint32_t>(i + 1);
+            std::memcpy(stackAt(kStack32 + static_cast<std::uint32_t>(7 - i) * 4), &value, sizeof(value));
+        }
+
+        ASSERT_EQ(m.ctx.step(m.tid), StatusCode::success);
+        ASSERT_EQ(m.reg(x86::esp), kStack32 + 32);
+
+        for (std::size_t i = 0; i < kPushAllOrder.size(); ++i)
+        {
+            if (kPushAllOrder[i] != x86::esp)
+            {
+                ASSERT_EQ(m.reg(kPushAllOrder[i]), 0x10101010u * static_cast<std::uint32_t>(i + 1));
+            }
+        }
+    }
+
+    TEST(Mode32Tests, pushaWordSlots)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x66, 0x60 });
+        Machine32 m(code);
+        m.setReg(x86::eax, 0xAAAA1234);
+        m.setReg(x86::edi, 0xBBBB5678);
+
+        ASSERT_EQ(m.ctx.step(m.tid), StatusCode::success);
+        ASSERT_EQ(m.reg(x86::esp), kStack32 - 16);
+
+        std::uint16_t ax{}, di{}, sp{};
+        std::memcpy(&di, stackAt(kStack32 - 16), sizeof(di));
+        std::memcpy(&sp, stackAt(kStack32 - 16 + 6), sizeof(sp));
+        std::memcpy(&ax, stackAt(kStack32 - 16 + 14), sizeof(ax));
+        ASSERT_EQ(ax, std::uint16_t{ 0x1234 });
+        ASSERT_EQ(di, std::uint16_t{ 0x5678 });
+        ASSERT_EQ(sp, static_cast<std::uint16_t>(kStack32));
+    }
+
+    TEST(Mode32Tests, popaKeepsUpperHalves)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x66, 0x61 });
+        Machine32 m(code);
+        m.setReg(x86::eax, 0xAAAA0000);
+        const std::uint16_t ax = 0x4321;
+        std::memcpy(stackAt(kStack32 + 14), &ax, sizeof(ax));
+
+        ASSERT_EQ(m.ctx.step(m.tid), StatusCode::success);
+        ASSERT_EQ(m.reg(x86::eax), 0xAAAA4321u);
+        ASSERT_EQ(m.reg(x86::esp), kStack32 + 16);
     }
 
     TEST(Mode32Tests, callRet)
