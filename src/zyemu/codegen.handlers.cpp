@@ -387,8 +387,7 @@ namespace zyemu::codegen
     {
         auto& ar = state.assembler;
         const auto baseReg = state.regCtx;
-        const auto ctxSpInfo = getContextRegInfo(state.mode, x86::rsp);
-        const auto regSp = getRemappedReg(state, ZYDIS_REGISTER_RSP);
+        const auto regSp = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_ESP));
 
         // Adjust SP.
         ar.sub(regSp, Imm(bitSize / 8));
@@ -406,8 +405,7 @@ namespace zyemu::codegen
     {
         auto& ar = state.assembler;
         const auto baseReg = state.regCtx;
-        const auto ctxSpInfo = getContextRegInfo(state.mode, x86::rsp);
-        const auto regSp = getRemappedReg(state, ZYDIS_REGISTER_RSP);
+        const auto regSp = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_ESP));
 
         // Create memory operand for stack location
         Mem stackMem{};
@@ -1080,7 +1078,7 @@ namespace zyemu::codegen
         }
 
         const auto regCount = getRemappedReg(state, x86::cl);
-        const auto regCount64 = getRemappedReg(state, x86::rcx);
+        const auto regCount64 = x86::changeRegSize(regCount, 64);
 
         auto regSaved = allocateGpReg(state);
         if (regSaved.hasError())
@@ -1756,11 +1754,11 @@ namespace zyemu::codegen
             return regTemp.getError();
         }
 
-        ar.mov(*regTemp, *targetAddr);
+        ar.mov(x86::changeRegSize(*regTemp, instr.decoded.operand_width), *targetAddr);
 
         // Push return address on stack
         const auto returnAddr = Imm{ instr.address + instr.decoded.length };
-        auto pushStatus = pushToStack(state, returnAddr, 64);
+        auto pushStatus = pushToStack(state, returnAddr, instr.decoded.stack_width);
         if (pushStatus != StatusCode::success)
         {
             return pushStatus;
@@ -1781,12 +1779,12 @@ namespace zyemu::codegen
 
         const auto baseReg = state.regCtx;
         const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
-        const auto ctxSpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RSP);
-        const auto regSp = getRemappedReg(state, ZYDIS_REGISTER_RSP);
+        const auto regSp = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_ESP));
         const auto regStatus = state.regStatus;
 
         // Pop return address from stack
-        auto poppedValue = popFromStack(state, 64);
+        const auto stackBits = static_cast<std::int32_t>(instr.decoded.stack_width);
+        auto poppedValue = popFromStack(state, stackBits);
         if (poppedValue.hasError())
         {
             return poppedValue.getError();
@@ -1801,7 +1799,7 @@ namespace zyemu::codegen
 
         if (std::holds_alternative<Mem>(*poppedValue))
         {
-            ar.mov(*tempReg, std::get<Mem>(*poppedValue));
+            ar.mov(x86::changeRegSize(*tempReg, stackBits), std::get<Mem>(*poppedValue));
         }
         ar.mov(x86::qword_ptr(baseReg, ctxIpInfo.offset), *tempReg);
 
@@ -2198,7 +2196,7 @@ namespace zyemu::codegen
         }
 
         // Update IP.
-        ar.mov(*regTemp, *targetAddr);
+        ar.mov(x86::changeRegSize(*regTemp, instr.decoded.operand_width), *targetAddr);
         ar.mov(x86::qword_ptr(baseReg, ctxIpInfo.offset), *regTemp);
 
         // Status.
@@ -2360,8 +2358,8 @@ namespace zyemu::codegen
         const auto ctxFlagsInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RFLAGS);
         const auto regStatus = state.regStatus;
 
-        const auto regSi = getRemappedReg(state, ZYDIS_REGISTER_RSI);
-        const auto regAx = getRemappedReg(state, ZYDIS_REGISTER_RAX);
+        const auto regSi = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_ESI));
+        const auto regAx = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_EAX));
 
         const auto bitSize = instr.decoded.operand_width;
         const auto byteSize = bitSize / 8;
@@ -2376,7 +2374,7 @@ namespace zyemu::codegen
         Label lblEnd, lblLoop, lblDec, lblCont;
         if (hasRep)
         {
-            const auto regCx = getRemappedReg(state, ZYDIS_REGISTER_RCX);
+            const auto regCx = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_ECX));
 
             lblEnd = ar.createLabel();
             lblLoop = ar.createLabel();
@@ -2424,7 +2422,7 @@ namespace zyemu::codegen
 
         if (hasRep)
         {
-            const auto regCx = getRemappedReg(state, ZYDIS_REGISTER_RCX);
+            const auto regCx = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_ECX));
             ar.dec(regCx);
             ar.jnz(lblLoop);
 
@@ -2449,8 +2447,8 @@ namespace zyemu::codegen
         const auto ctxFlagsInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RFLAGS);
         const auto regStatus = state.regStatus;
 
-        const auto regDi = getRemappedReg(state, ZYDIS_REGISTER_RDI);
-        const auto regAx = getRemappedReg(state, ZYDIS_REGISTER_RAX);
+        const auto regDi = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_EDI));
+        const auto regAx = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_EAX));
 
         const auto bitSize = instr.decoded.operand_width;
         const auto byteSize = bitSize / 8;
@@ -2465,7 +2463,7 @@ namespace zyemu::codegen
         Label lblEnd, lblLoop, lblDec, lblCont;
         if (hasRep)
         {
-            const auto regCx = getRemappedReg(state, ZYDIS_REGISTER_RCX);
+            const auto regCx = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_ECX));
 
             lblEnd = ar.createLabel();
             lblLoop = ar.createLabel();
@@ -2505,7 +2503,7 @@ namespace zyemu::codegen
 
         if (hasRep)
         {
-            const auto regCx = getRemappedReg(state, ZYDIS_REGISTER_RCX);
+            const auto regCx = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_ECX));
             ar.dec(regCx);
             ar.jnz(lblLoop);
 
@@ -2770,8 +2768,8 @@ namespace zyemu::codegen
     static StatusCode generateHandlerLeave(GeneratorState& state, const DecodedInstruction& instr)
     {
         auto& ar = state.assembler;
-        const auto sp = getRemappedReg(state, ZYDIS_REGISTER_RSP);
-        const auto bp = getRemappedReg(state, ZYDIS_REGISTER_RBP);
+        const auto sp = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_ESP));
+        const auto bp = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_EBP));
         const auto width = instr.decoded.operand_width;
 
         // Read the guest frame before committing either register on a fault.
@@ -2805,8 +2803,8 @@ namespace zyemu::codegen
         const auto bitSize = static_cast<std::int32_t>(instr.decoded.operand_width);
         const auto byteSize = bitSize / 8;
 
-        const auto regSp = getRemappedReg(state, ZYDIS_REGISTER_RSP);
-        const auto regBp = getRemappedReg(state, ZYDIS_REGISTER_RBP);
+        const auto regSp = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_ESP));
+        const auto regBp = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_EBP));
 
         auto regFrame = allocateGpReg(state);
         if (regFrame.hasError())
@@ -2828,7 +2826,8 @@ namespace zyemu::codegen
             return status;
         }
 
-        ar.mov(*regFrame, regSp);
+        const auto stackBits = static_cast<std::int32_t>(instr.decoded.stack_width);
+        ar.mov(x86::changeRegSize(*regFrame, stackBits), regSp);
 
         if (nestingLevel > 1)
         {
@@ -2844,16 +2843,17 @@ namespace zyemu::codegen
             }
 
             const auto regCount32 = x86::changeRegSize(*regCount, 32);
+            const auto regPtrSized = x86::changeRegSize(*regPtr, stackBits);
             const auto lblLoop = ar.createLabel();
 
-            ar.mov(*regPtr, regBp);
+            ar.mov(regPtrSized, regBp);
             ar.mov(regCount32, Imm(nestingLevel - 1));
 
             ar.bind(lblLoop);
-            ar.sub(*regPtr, Imm(byteSize));
+            ar.sub(regPtrSized, Imm(byteSize));
 
             Mem memPrev{};
-            memPrev.base = *regPtr;
+            memPrev.base = regPtrSized;
             memPrev.bitSize = static_cast<std::uint16_t>(bitSize);
 
             if (auto status = performMemoryRead(state, memPrev, bitSize); status != StatusCode::success)
@@ -3176,7 +3176,7 @@ namespace zyemu::codegen
         const auto baseReg = state.regCtx;
         const auto width = static_cast<std::int32_t>(frameOp->size / 5);
         const auto slotSize = width / 8;
-        const auto regSp = getRemappedReg(state, ZYDIS_REGISTER_RSP);
+        const auto regSp = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_ESP));
         const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
         const auto ctxFlagsInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RFLAGS);
 
@@ -3288,8 +3288,8 @@ namespace zyemu::codegen
         const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
         const auto regStatus = state.regStatus;
 
-        const auto regSi = getRemappedReg(state, ZYDIS_REGISTER_RSI);
-        const auto regDi = getRemappedReg(state, ZYDIS_REGISTER_RDI);
+        const auto regSi = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_ESI));
+        const auto regDi = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_EDI));
 
         const auto bitSize = instr.decoded.operand_width;
         const auto byteSize = bitSize / 8;
@@ -3306,7 +3306,7 @@ namespace zyemu::codegen
         Label lblEnd, lblLoop;
         if (hasRep)
         {
-            const auto regCx = getRemappedReg(state, ZYDIS_REGISTER_RCX);
+            const auto regCx = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_ECX));
 
             lblEnd = ar.createLabel();
             lblLoop = ar.createLabel();
@@ -3341,7 +3341,7 @@ namespace zyemu::codegen
 
         if (hasRep)
         {
-            const auto regCx = getRemappedReg(state, ZYDIS_REGISTER_RCX);
+            const auto regCx = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_ECX));
             ar.dec(regCx);
             ar.jnz(lblLoop);
 
@@ -3372,8 +3372,8 @@ namespace zyemu::codegen
         const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
         const auto regStatus = state.regStatus;
 
-        const auto regSi = getRemappedReg(state, ZYDIS_REGISTER_RSI);
-        const auto regDi = getRemappedReg(state, ZYDIS_REGISTER_RDI);
+        const auto regSi = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_ESI));
+        const auto regDi = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_EDI));
 
         const auto bitSize = instr.decoded.operand_width;
         const auto byteSize = bitSize / 8;
@@ -3434,8 +3434,8 @@ namespace zyemu::codegen
         const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
         const auto regStatus = state.regStatus;
 
-        const auto regDi = getRemappedReg(state, ZYDIS_REGISTER_RDI);
-        const auto regAx = getRemappedReg(state, ZYDIS_REGISTER_RAX);
+        const auto regDi = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_EDI));
+        const auto regAx = getRemappedReg(state, ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_EAX));
 
         const auto bitSize = instr.decoded.operand_width;
         const auto byteSize = bitSize / 8;

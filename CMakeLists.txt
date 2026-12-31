@@ -97,6 +97,7 @@ if(ZYEMU_BUILD_TESTS)
 		"src/tests/tests/emulation.controlflow.cpp"
 		"src/tests/tests/emulation.flags.cpp"
 		"src/tests/tests/emulation.memory.cpp"
+		"src/tests/tests/emulation.mode32.cpp"
 		"src/tests/tests/emulation.riprel.cpp"
 		"src/tests/tests/emulation.singlestep.cpp"
 		"src/tests/tests/memory.hpp"
