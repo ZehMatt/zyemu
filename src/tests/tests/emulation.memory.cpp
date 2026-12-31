@@ -1,10 +1,48 @@
 #include "memory.hpp"
 #include "testing.hpp"
 
+#include <vector>
 #include <zyemu/zyemu.hpp>
 
 namespace zyemu::tests
 {
+    namespace
+    {
+        struct AccessRecord
+        {
+            std::uint64_t address{};
+            MemoryAccessType type{};
+        };
+
+        struct AccessLog
+        {
+            std::vector<AccessRecord> reads;
+            std::vector<AccessRecord> writes;
+        };
+
+        StatusCode ZYEMU_FASTCALL logRead(
+            Context& ctx, ThreadId tid, std::uint64_t address, void* dst, std::size_t size, MemoryAccessType accessType,
+            void* userData)
+        {
+            static_cast<AccessLog*>(userData)->reads.push_back({ address, accessType });
+            return memory::readHandler(ctx, tid, address, dst, size, accessType, nullptr);
+        }
+
+        StatusCode ZYEMU_FASTCALL logWrite(
+            Context& ctx, ThreadId tid, std::uint64_t address, const void* src, std::size_t size, MemoryAccessType accessType,
+            void* userData)
+        {
+            static_cast<AccessLog*>(userData)->writes.push_back({ address, accessType });
+            return memory::writeHandler(ctx, tid, address, src, size, accessType, nullptr);
+        }
+
+        bool isCodeAddress(std::uint64_t address)
+        {
+            return address >= memory::kShellCodeBaseAddress
+                && address < memory::kShellCodeBaseAddress + sizeof(memory::kShellCode);
+        }
+    } // namespace
+
     TEST(EmulationTests, testMemoryRead)
     {
         constexpr std::uint8_t kTestShellCode[] = {
@@ -459,6 +497,94 @@ namespace zyemu::tests
             ASSERT_EQ(data[0], match ? 33ULL : 11ULL);
             ASSERT_EQ(data[1], match ? 44ULL : 22ULL);
         }
+    }
+
+    TEST(EmulationTests, testMemoryAccessTypeRead)
+    {
+        constexpr std::uint8_t kTestShellCode[] = { 0x48, 0x8B, 0x04, 0x24 };
+        std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));
+
+        AccessLog log;
+        Context ctx{};
+        ctx.setMode(ZYDIS_MACHINE_MODE_LONG_64);
+        ctx.setMemReadHandler(logRead, &log);
+        ctx.setMemWriteHandler(logWrite, &log);
+
+        const auto tid = ctx.createThread();
+        ASSERT_EQ(ctx.setRegValue(tid, x86::rsp, memory::kStackBase), StatusCode::success);
+
+        for (int i = 0; i < 2; ++i)
+        {
+            ASSERT_EQ(ctx.setRegValue(tid, x86::rip, memory::kShellCodeBaseAddress), StatusCode::success);
+            ASSERT_EQ(ctx.step(tid), StatusCode::success);
+        }
+
+        std::size_t fetches{};
+        std::size_t dataReads{};
+        for (const auto& read : log.reads)
+        {
+            if (isCodeAddress(read.address))
+            {
+                ASSERT_EQ(read.type, MemoryAccessType::instruction);
+                ++fetches;
+            }
+            else
+            {
+                ASSERT_EQ(read.address, memory::kStackBase);
+                ASSERT_EQ(read.type, MemoryAccessType::data);
+                ++dataReads;
+            }
+        }
+
+        ASSERT_EQ(fetches >= 2, true);
+        ASSERT_EQ(dataReads, std::size_t{ 2 });
+        ASSERT_EQ(log.writes.size(), std::size_t{ 0 });
+    }
+
+    TEST(EmulationTests, testMemoryAccessTypeWrite)
+    {
+        constexpr std::uint8_t kTestShellCode[] = { 0x48, 0x89, 0x04, 0x24 };
+        std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));
+
+        AccessLog log;
+        Context ctx{};
+        ctx.setMode(ZYDIS_MACHINE_MODE_LONG_64);
+        ctx.setMemReadHandler(logRead, &log);
+        ctx.setMemWriteHandler(logWrite, &log);
+
+        const auto tid = ctx.createThread();
+        ASSERT_EQ(ctx.setRegValue(tid, x86::rsp, memory::kStackBase), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(tid, x86::rip, memory::kShellCodeBaseAddress), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(tid, x86::rax, 0x1122334455667788ULL), StatusCode::success);
+        ASSERT_EQ(ctx.step(tid), StatusCode::success);
+
+        ASSERT_EQ(log.writes.size(), std::size_t{ 1 });
+        ASSERT_EQ(log.writes[0].address, memory::kStackBase);
+        ASSERT_EQ(log.writes[0].type, MemoryAccessType::data);
+    }
+
+    TEST(EmulationTests, testMemoryAccessTypeDirect)
+    {
+        AccessLog log;
+        Context ctx{};
+        ctx.setMode(ZYDIS_MACHINE_MODE_LONG_64);
+        ctx.setMemReadHandler(logRead, &log);
+        ctx.setMemWriteHandler(logWrite, &log);
+
+        const std::uint64_t value = 0xA5A5A5A55A5A5A5AULL;
+        ASSERT_EQ(ctx.writeMemValue(memory::kStackBase, value), StatusCode::success);
+
+        std::uint64_t readBack{};
+        ASSERT_EQ(ctx.readMemValue(memory::kStackBase, readBack), StatusCode::success);
+        ASSERT_EQ(readBack, value);
+
+        ASSERT_EQ(log.writes.size(), std::size_t{ 1 });
+        ASSERT_EQ(log.writes[0].address, memory::kStackBase);
+        ASSERT_EQ(log.writes[0].type, MemoryAccessType::direct);
+
+        ASSERT_EQ(log.reads.size(), std::size_t{ 1 });
+        ASSERT_EQ(log.reads[0].address, memory::kStackBase);
+        ASSERT_EQ(log.reads[0].type, MemoryAccessType::direct);
     }
 
 } // namespace zyemu::tests
