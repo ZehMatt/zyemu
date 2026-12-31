@@ -587,4 +587,82 @@ namespace zyemu::tests
         ASSERT_EQ(log.reads[0].type, MemoryAccessType::direct);
     }
 
+    TEST(EmulationTests, testSegmentBaseRead)
+    {
+        constexpr std::uint8_t kTestShellCode[] = { 0x65, 0x48, 0x8B, 0x04, 0x25, 0x30, 0x00, 0x00, 0x00 };
+        std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));
+
+        const std::uint64_t value = 0x0123456789ABCDEFULL;
+        std::memcpy(memory::kStackSpace + memory::kStackBaseOffset, &value, sizeof(value));
+
+        AccessLog log;
+        Context ctx{};
+        ctx.setMode(ZYDIS_MACHINE_MODE_LONG_64);
+        ctx.setMemReadHandler(logRead, &log);
+        ctx.setMemWriteHandler(logWrite, &log);
+
+        const auto tid = ctx.createThread();
+        ASSERT_EQ(ctx.setRegValue(tid, x86::rip, memory::kShellCodeBaseAddress), StatusCode::success);
+        ASSERT_EQ(ctx.setSegmentBase(tid, x86::gs, memory::kStackBase - 0x30), StatusCode::success);
+        ASSERT_EQ(ctx.step(tid), StatusCode::success);
+
+        std::uint64_t rax{};
+        ASSERT_EQ(ctx.getRegValue(tid, x86::rax, rax), StatusCode::success);
+        ASSERT_EQ(rax, value);
+
+        std::size_t dataReads{};
+        for (const auto& read : log.reads)
+        {
+            if (read.type == MemoryAccessType::data)
+            {
+                ASSERT_EQ(read.address, memory::kStackBase);
+                ++dataReads;
+            }
+        }
+        ASSERT_EQ(dataReads, std::size_t{ 1 });
+    }
+
+    TEST(EmulationTests, testSegmentBaseWrite)
+    {
+        constexpr std::uint8_t kTestShellCode[] = { 0x64, 0x48, 0x89, 0x03 };
+        std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));
+
+        AccessLog log;
+        Context ctx{};
+        ctx.setMode(ZYDIS_MACHINE_MODE_LONG_64);
+        ctx.setMemReadHandler(logRead, &log);
+        ctx.setMemWriteHandler(logWrite, &log);
+
+        const auto tid = ctx.createThread();
+        ASSERT_EQ(ctx.setRegValue(tid, x86::rip, memory::kShellCodeBaseAddress), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(tid, x86::rax, 0xFEDCBA9876543210ULL), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(tid, x86::rbx, memory::kStackBaseOffset), StatusCode::success);
+        ASSERT_EQ(ctx.setSegmentBase(tid, x86::fs, memory::kStackAddress), StatusCode::success);
+        ASSERT_EQ(ctx.step(tid), StatusCode::success);
+
+        ASSERT_EQ(log.writes.size(), std::size_t{ 1 });
+        ASSERT_EQ(log.writes[0].address, memory::kStackBase);
+
+        std::uint64_t written{};
+        std::memcpy(&written, memory::kStackSpace + memory::kStackBaseOffset, sizeof(written));
+        ASSERT_EQ(written, 0xFEDCBA9876543210ULL);
+    }
+
+    TEST(EmulationTests, testSegmentBaseApi)
+    {
+        Context ctx{};
+        ctx.setMode(ZYDIS_MACHINE_MODE_LONG_64);
+        const auto tid = ctx.createThread();
+
+        ASSERT_EQ(ctx.setSegmentBase(tid, x86::gs, 0x7FF600001000ULL), StatusCode::success);
+        const auto gsBase = ctx.getSegmentBase(tid, x86::gs);
+        ASSERT_EQ(gsBase.hasValue(), true);
+        ASSERT_EQ(gsBase.getValue(), 0x7FF600001000ULL);
+
+        ASSERT_EQ(ctx.setSegmentBase(tid, x86::ds, 0x1000), StatusCode::invalidSegment);
+        const auto dsBase = ctx.getSegmentBase(tid, x86::ds);
+        ASSERT_EQ(dsBase.hasValue(), true);
+        ASSERT_EQ(dsBase.getValue(), std::uint64_t{ 0 });
+    }
+
 } // namespace zyemu::tests

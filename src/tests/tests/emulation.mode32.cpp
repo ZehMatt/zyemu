@@ -240,4 +240,16 @@ namespace zyemu::tests
         ASSERT_EQ(std::memcmp(stackAt(kStack32 + 0x40), source.data(), sizeof(source)), 0);
     }
 
+    TEST(Mode32Tests, fsBaseRead)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x64, 0xA1, 0x18, 0x00, 0x00, 0x00 });
+        Machine32 m(code);
+        const std::uint32_t value = 0x7EFDD000;
+        std::memcpy(stackAt(kStack32 + 0x18), &value, sizeof(value));
+        ASSERT_EQ(m.ctx.setSegmentBase(m.tid, x86::fs, kStack32), StatusCode::success);
+
+        ASSERT_EQ(m.ctx.step(m.tid), StatusCode::success);
+        ASSERT_EQ(m.reg(x86::eax), value);
+    }
+
 } // namespace zyemu::tests

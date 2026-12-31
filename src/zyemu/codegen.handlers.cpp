@@ -221,6 +221,28 @@ namespace zyemu::codegen
         ar.lea(dst, getAddressMem(mem));
     }
 
+    static void emitGuestAddressCalc(GeneratorState& state, Reg dst, const Mem& mem)
+    {
+        auto& ar = state.assembler;
+        emitAddressCalc(ar, dst, mem);
+
+        std::int32_t baseOffset{};
+        switch (mem.seg.value)
+        {
+            case ZYDIS_REGISTER_FS:
+                baseOffset = static_cast<std::int32_t>(offsetof(detail::ThreadContext, fsBase));
+                break;
+            case ZYDIS_REGISTER_GS:
+                baseOffset = static_cast<std::int32_t>(offsetof(detail::ThreadContext, gsBase));
+                break;
+            default:
+                return;
+        }
+
+        const std::int32_t bitSize = state.mode == ZYDIS_MACHINE_MODE_LONG_64 ? 64 : 32;
+        ar.add(x86::changeRegSize(dst, bitSize), x86::ptr(bitSize, state.regCtx, baseOffset));
+    }
+
     // Memory operation helper functions
     static StatusCode performMemoryRead(
         GeneratorState& state, const Mem& memSrc, std::int32_t bitSize, std::optional<std::int32_t> bufferOffset = {})
@@ -234,7 +256,7 @@ namespace zyemu::codegen
         const auto regFrame = state.regStackFrame;
 
         // Setup call parameters
-        emitAddressCalc(ar, x86::rdx, memSrc);                                                            // Address
+        emitGuestAddressCalc(state, x86::rdx, memSrc);                                                    // Address
         ar.lea(x86::r8, x86::qword_ptr(regFrame, bufferOffset ? *bufferOffset : getMemoryRWArea(state))); // Buffer
         ar.mov(x86::rcx, state.regCtx);                                                                   // Context
         ar.mov(x86::r9, Imm(bitSize / 8));                                                                // Size in bytes
@@ -348,7 +370,7 @@ namespace zyemu::codegen
         saver.saveRegsForCall();
 
         // Setup call parameters
-        emitAddressCalc(ar, x86::rdx, memDst);                                                            // Address
+        emitGuestAddressCalc(state, x86::rdx, memDst);                                                    // Address
         ar.lea(x86::r8, x86::qword_ptr(regFrame, bufferOffset ? *bufferOffset : getMemoryRWArea(state))); // Buffer
         ar.mov(x86::rcx, state.regCtx);                                                                   // Context
         ar.mov(x86::r9, Imm(bitSize / 8));                                                                // Size in bytes
@@ -2642,7 +2664,7 @@ namespace zyemu::codegen
 
         const auto lblGp = ar.createLabel();
 
-        emitAddressCalc(ar, *regTemp, mem);
+        emitGuestAddressCalc(state, *regTemp, mem);
         ar.test(x86::changeRegSize(*regTemp, 32), Imm(15));
         ar.jnz(lblGp);
 
@@ -2727,7 +2749,7 @@ namespace zyemu::codegen
         ar.sar(*regDisp, Imm(bitShift));
         ar.shl(*regDisp, Imm(byteShift));
 
-        emitAddressCalc(ar, *regAddr, getGuestMem(state, opBase));
+        emitGuestAddressCalc(state, *regAddr, getGuestMem(state, opBase));
         ar.add(*regAddr, *regDisp);
 
         Mem memUnit{};
@@ -3103,7 +3125,8 @@ namespace zyemu::codegen
                 : *regIndexValue;
             address.scale = opMem.mem.scale;
             address.disp = opMem.mem.disp.value;
-            emitAddressCalc(ar, x86::rdx, address);
+            address.seg = x86::Seg{ opMem.mem.segment };
+            emitGuestAddressCalc(state, x86::rdx, address);
 
             Mem element{};
             element.bitSize = 64;
