@@ -309,7 +309,10 @@ namespace zyemu::memory
     {
         if (state->memReadHandler != nullptr)
         {
-            return state->memReadHandler(*state->owner, tid, address, buffer, length, state->memReadUserData);
+            const auto accessType = required == MemoryProtection::execute ? MemoryAccessType::instruction
+                : required == MemoryProtection::none                      ? MemoryAccessType::direct
+                                                                          : MemoryAccessType::data;
+            return state->memReadHandler(*state->owner, tid, address, buffer, length, accessType, state->memReadUserData);
         }
 
         return readInternal(state, address, buffer, length, required);
@@ -320,7 +323,8 @@ namespace zyemu::memory
     {
         if (state->memWriteHandler != nullptr)
         {
-            return state->memWriteHandler(*state->owner, tid, address, buffer, length, state->memWriteUserData);
+            const auto accessType = required == MemoryProtection::none ? MemoryAccessType::direct : MemoryAccessType::data;
+            return state->memWriteHandler(*state->owner, tid, address, buffer, length, accessType, state->memWriteUserData);
         }
 
         return writeInternal(state, address, buffer, length, required);

@@ -318,11 +318,22 @@ namespace zyemu
         return static_cast<MemoryProtection>(static_cast<std::uint8_t>(a) & static_cast<std::uint8_t>(b));
     }
 
+    // Memory access type specifies what the read/write handlers are about to access.
+    // MemoryAccessType::direct means that the handler was invoked from the API such as memRead or memWrite.
+    enum class MemoryAccessType : std::uint8_t
+    {
+        data,
+        instruction,
+        direct,
+    };
+
     using MemoryReadHandler = StatusCode(ZYEMU_FASTCALL*)(
-        class Context& ctx, ThreadId tid, uint64_t address, void* buffer, size_t length, void* userData);
+        class Context& ctx, ThreadId tid, uint64_t address, void* buffer, size_t length, MemoryAccessType accessType,
+        void* userData);
 
     using MemoryWriteHandler = StatusCode(ZYEMU_FASTCALL*)(
-        class Context& ctx, ThreadId tid, uint64_t address, const void* buffer, size_t length, void* userData);
+        class Context& ctx, ThreadId tid, uint64_t address, const void* buffer, size_t length, MemoryAccessType accessType,
+        void* userData);
 
     using InstructionHook = StatusCode(ZYEMU_FASTCALL*)(class Context& ctx, ThreadId tid, uint64_t ip, void* userData);
 

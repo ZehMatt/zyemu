@@ -24,7 +24,8 @@ namespace zyemu::benchmarks
         return buffer;
     }
 
-    inline StatusCode ZYEMU_FASTCALL readHandler(Context&, ThreadId, std::uint64_t address, void* dst, std::size_t size, void*)
+    inline StatusCode ZYEMU_FASTCALL
+        readHandler(Context&, ThreadId, std::uint64_t address, void* dst, std::size_t size, MemoryAccessType, void*)
     {
         if (address < kMemoryBase || address + size > kMemoryBase + kMemorySize)
             return StatusCode::invalidMemory;
@@ -34,7 +35,7 @@ namespace zyemu::benchmarks
     }
 
     inline StatusCode ZYEMU_FASTCALL
-        writeHandler(Context&, ThreadId, std::uint64_t address, const void* src, std::size_t size, void*)
+        writeHandler(Context&, ThreadId, std::uint64_t address, const void* src, std::size_t size, MemoryAccessType, void*)
     {
         if (address < kMemoryBase || address + size > kMemoryBase + kMemorySize)
             return StatusCode::invalidMemory;

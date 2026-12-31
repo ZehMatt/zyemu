@@ -24,7 +24,7 @@ namespace zyemu::benchmarks
 
         while (state.keepRunning())
         {
-            doNotOptimize(handler(ctx, ThreadId{}, kCodeBase, buffer.data(), 8, nullptr));
+            doNotOptimize(handler(ctx, ThreadId{}, kCodeBase, buffer.data(), 8, MemoryAccessType::instruction, nullptr));
             clobberMemory();
         }
     }

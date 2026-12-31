@@ -15,7 +15,8 @@ namespace zyemu::tests::memory
     static std::uint8_t kStackSpace[0x1000] = {};
 
     static zyemu::StatusCode readHandler(
-        zyemu::Context& ctx, zyemu::ThreadId tid, std::uint64_t readAddress, void* dst, std::size_t size, void* userData)
+        zyemu::Context& ctx, zyemu::ThreadId tid, std::uint64_t readAddress, void* dst, std::size_t size,
+        zyemu::MemoryAccessType accessType, void* userData)
     {
         if (readAddress >= kShellCodeBaseAddress && (readAddress + size) <= (kShellCodeBaseAddress + std::size(kShellCode)))
         {
@@ -34,7 +35,8 @@ namespace zyemu::tests::memory
     }
 
     static zyemu::StatusCode writeHandler(
-        zyemu::Context& ctx, zyemu::ThreadId tid, std::uint64_t writeAddress, const void* src, std::size_t size, void* userData)
+        zyemu::Context& ctx, zyemu::ThreadId tid, std::uint64_t writeAddress, const void* src, std::size_t size,
+        zyemu::MemoryAccessType accessType, void* userData)
     {
         if (writeAddress >= kShellCodeBaseAddress && (writeAddress + size) <= (kShellCodeBaseAddress + std::size(kShellCode)))
         {

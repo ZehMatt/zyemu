@@ -305,7 +305,8 @@ namespace zyemu::tests
         }
 
         zyemu::StatusCode readHandler(
-            zyemu::Context& ctx, zyemu::ThreadId tid, std::uint64_t readAddress, void* dst, std::size_t size, void* userData)
+            zyemu::Context& ctx, zyemu::ThreadId tid, std::uint64_t readAddress, void* dst, std::size_t size,
+            zyemu::MemoryAccessType accessType, void* userData)
         {
             auto* memory = static_cast<std::byte*>(userData);
             if (readAddress < kMemoryBase || readAddress + size > kMemoryBase + kMemorySize)
@@ -317,7 +318,7 @@ namespace zyemu::tests
 
         zyemu::StatusCode writeHandler(
             zyemu::Context& ctx, zyemu::ThreadId tid, std::uint64_t writeAddress, const void* src, std::size_t size,
-            void* userData)
+            zyemu::MemoryAccessType accessType, void* userData)
         {
             auto* memory = static_cast<std::byte*>(userData);
             if (writeAddress < kMemoryBase || writeAddress + size > kMemoryBase + kMemorySize)
