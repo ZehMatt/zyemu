@@ -21,7 +21,9 @@ namespace zyemu
 
     public:
         Context();
+        Context(const Context&) = delete;
         ~Context();
+        Context& operator=(const Context&) = delete;
 
         StatusCode setMode(ZydisMachineMode mode);
 
