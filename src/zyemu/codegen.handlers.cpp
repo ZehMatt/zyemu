@@ -33,7 +33,7 @@ namespace zyemu::codegen
                     continue;
 
                 savedSimdRegs.push_back(reg);
-                simdAreaSize += ZydisRegisterGetWidth(state.mode, reg) / 8;
+                simdAreaSize += ZydisRegisterGetWidth(kHostMode, reg) / 8;
             }
 
             if (savedSimdRegs.empty())
@@ -44,7 +44,7 @@ namespace zyemu::codegen
             std::int32_t offset = 0;
             for (const auto reg : savedSimdRegs)
             {
-                const auto bitSize = ZydisRegisterGetWidth(state.mode, reg);
+                const auto bitSize = ZydisRegisterGetWidth(kHostMode, reg);
                 const auto mem = x86::ptr(bitSize, x86::rsp, offset);
                 if (reg.isXmm())
                     ar.movups(mem, reg);
@@ -66,7 +66,7 @@ namespace zyemu::codegen
             std::int32_t offset = 0;
             for (const auto reg : savedSimdRegs)
             {
-                const auto bitSize = ZydisRegisterGetWidth(state.mode, reg);
+                const auto bitSize = ZydisRegisterGetWidth(kHostMode, reg);
                 const auto mem = x86::ptr(bitSize, x86::rsp, offset);
                 if (reg.isXmm())
                     ar.movups(reg, mem);
@@ -1581,7 +1581,7 @@ namespace zyemu::codegen
                 const auto& op = instr.operands[i];
                 if (op.type != ZYDIS_OPERAND_TYPE_MEMORY || (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) == 0
                     || op.mem.base == ZYDIS_REGISTER_NONE || op.mem.index != ZYDIS_REGISTER_NONE
-                    || ZydisRegisterGetLargestEnclosing(state.mode, op.mem.base) == ZYDIS_REGISTER_RSP)
+                    || ZydisRegisterGetLargestEnclosing(kHostMode, op.mem.base) == ZYDIS_REGISTER_RSP)
                 {
                     continue;
                 }
@@ -1858,7 +1858,7 @@ namespace zyemu::codegen
 
         const auto& op = instr.operands[0];
         if (op.type == ZYDIS_OPERAND_TYPE_REGISTER
-            && ZydisRegisterGetLargestEnclosing(state.mode, op.reg.value) == ZYDIS_REGISTER_RSP)
+            && ZydisRegisterGetLargestEnclosing(kHostMode, op.reg.value) == ZYDIS_REGISTER_RSP)
         {
             const auto regTemp = allocateGpReg(state);
             if (regTemp.hasError())

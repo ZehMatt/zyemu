@@ -655,14 +655,14 @@ namespace zyemu::codegen
         {
             if (reg != state.regStackFrame && std::ranges::contains(kNonVolatileGpRegs64, reg))
             {
-                saveAreaSize += ZydisRegisterGetWidth(state.mode, reg) / 8;
+                saveAreaSize += ZydisRegisterGetWidth(kHostMode, reg) / 8;
             }
         }
         for (const auto reg : state.usedSimdRegs)
         {
             if (std::ranges::contains(nonVolatileSimdRegs, reg))
             {
-                saveAreaSize += ZydisRegisterGetWidth(state.mode, reg) / 8;
+                saveAreaSize += ZydisRegisterGetWidth(kHostMode, reg) / 8;
             }
         }
 
@@ -711,7 +711,7 @@ namespace zyemu::codegen
         {
             if (reg != state.regStackFrame && std::ranges::contains(kNonVolatileGpRegs64, reg))
             {
-                const auto regBitSize = ZydisRegisterGetWidth(state.mode, reg);
+                const auto regBitSize = ZydisRegisterGetWidth(kHostMode, reg);
                 ar.mov(x86::ptr(regBitSize, saveBase, savedOffset), reg);
                 savedOffset += regBitSize / 8;
             }
@@ -722,7 +722,7 @@ namespace zyemu::codegen
         {
             if (std::ranges::contains(nonVolatileSimdRegs, reg))
             {
-                const auto regBitSize = ZydisRegisterGetWidth(state.mode, reg);
+                const auto regBitSize = ZydisRegisterGetWidth(kHostMode, reg);
                 if (reg.isXmm())
                 {
                     ar.movups(x86::ptr(regBitSize, saveBase, savedOffset), reg);
@@ -756,7 +756,7 @@ namespace zyemu::codegen
                 const auto remappedReg = state.regRemap[regIn];
 
                 const auto ctxRegInfo = getContextRegInfo(state.mode, regIn);
-                ar.mov(remappedReg, x86::ptr(ctxRegInfo.bitSize, baseReg, ctxRegInfo.offset));
+                ar.mov(x86::changeRegSize(remappedReg, ctxRegInfo.bitSize), x86::ptr(ctxRegInfo.bitSize, baseReg, ctxRegInfo.offset));
             }
             else if (regIn.isSimdFamily())
             {
@@ -817,7 +817,7 @@ namespace zyemu::codegen
                     assert(state.regRemap.contains(regOut));
                     const auto remappedReg = state.regRemap[regOut];
                     const auto ctxRegInfo = getContextRegInfo(state.mode, regOut);
-                    ar.mov(x86::ptr(ctxRegInfo.bitSize, baseReg, ctxRegInfo.offset), remappedReg);
+                    ar.mov(x86::ptr(ctxRegInfo.bitSize, baseReg, ctxRegInfo.offset), x86::changeRegSize(remappedReg, ctxRegInfo.bitSize));
                 }
                 else if (regOut.isSimdFamily())
                 {
@@ -867,7 +867,7 @@ namespace zyemu::codegen
         {
             if (reg != state.regStackFrame && std::ranges::contains(kNonVolatileGpRegs64, reg))
             {
-                const auto regBitSize = ZydisRegisterGetWidth(state.mode, reg);
+                const auto regBitSize = ZydisRegisterGetWidth(kHostMode, reg);
                 ar.mov(reg, x86::ptr(regBitSize, saveBase, savedOffset));
                 savedOffset += regBitSize / 8;
             }
@@ -879,7 +879,7 @@ namespace zyemu::codegen
         {
             if (std::ranges::contains(nonVolatileSimdRegs, reg))
             {
-                const auto regBitSize = ZydisRegisterGetWidth(state.mode, reg);
+                const auto regBitSize = ZydisRegisterGetWidth(kHostMode, reg);
                 if (reg.isXmm())
                 {
                     ar.movups(reg, x86::ptr(regBitSize, saveBase, savedOffset));
@@ -1193,7 +1193,7 @@ namespace zyemu::codegen
         auto remainingSize = cacheRegion->capacity - cacheRegion->size;
 
         // Encode all instructions.
-        auto encodeRes = state.assembler.finalize(cpuState->mode, baseAddress, cacheData, remainingSize);
+        auto encodeRes = state.assembler.finalize(kHostMode, baseAddress, cacheData, remainingSize);
         if (!encodeRes && encodeRes.getError() == StatusCode::bufferTooSmall)
         {
             cacheRegionRes = codecache::getCacheRegion(cpuState, remainingSize + 1);
@@ -1207,7 +1207,7 @@ namespace zyemu::codegen
             cacheData = cacheRegion->data + cacheRegion->size;
             remainingSize = cacheRegion->capacity - cacheRegion->size;
 
-            encodeRes = state.assembler.finalize(cpuState->mode, baseAddress, cacheData, remainingSize);
+            encodeRes = state.assembler.finalize(kHostMode, baseAddress, cacheData, remainingSize);
         }
 
         if (!encodeRes)

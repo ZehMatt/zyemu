@@ -393,7 +393,7 @@ namespace zyemu::codegen
 
         void removeUnusedSaves(GeneratorState& state, x86::Assembler::Nodes& nodes)
         {
-            const auto mode = state.mode;
+            const auto mode = kHostMode;
             const auto frame = state.needsFrame ? state.regStackFrame : Reg{ x86::rsp };
 
             for (const auto& node : nodes)
@@ -582,7 +582,7 @@ namespace zyemu::codegen
             std::size_t index = 0;
             while (index < nodes.size())
             {
-                if (tryEliminateMove(state.mode, nodes, index, referencedLabels))
+                if (tryEliminateMove(kHostMode, nodes, index, referencedLabels))
                 {
                     nodes.erase(nodes.begin() + index);
                     continue;
@@ -602,8 +602,8 @@ namespace zyemu::codegen
         removeNops(nodes);
         simplifyMoves(state, nodes, referencedLabels);
         removeUnusedSaves(state, nodes);
-        mergeOffsetAdjustments(state.mode, nodes);
-        rewriteZeroMoves(state.mode, nodes, referencedLabels);
+        mergeOffsetAdjustments(kHostMode, nodes);
+        rewriteZeroMoves(kHostMode, nodes, referencedLabels);
 
         ar.setInsertPos(ar.getNodeCount());
 

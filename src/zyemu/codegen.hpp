@@ -16,6 +16,8 @@ namespace zyemu::codegen
 {
     using RegSet = sfl::static_flat_set<Reg, 32>;
 
+    inline constexpr ZydisMachineMode kHostMode = ZYDIS_MACHINE_MODE_LONG_64;
+
     using RegBits = std::bitset<ZYDIS_REGISTER_MAX_VALUE + 1>;
 
     inline constexpr Reg kVirtualCtxReg{ static_cast<ZydisRegister>(ZYDIS_REGISTER_MAX_VALUE + 1) };
