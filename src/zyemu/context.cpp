@@ -15,6 +15,7 @@ namespace zyemu
     Context::Context()
     {
         state = new detail::CPUState{};
+        state->owner = this;
     }
 
     Context::~Context()
@@ -157,6 +158,7 @@ namespace zyemu
     {
         const auto initThread = [&](ThreadData& th, std::uint8_t version, std::uint32_t index) {
             th.state = ThreadState::idle;
+            th.owner = this;
             th.version = version;
             th.context = {};
             th.context.cpuState = state;

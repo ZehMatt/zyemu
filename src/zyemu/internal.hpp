@@ -14,6 +14,8 @@
 
 namespace zyemu
 {
+    class Context;
+
     namespace detail
     {
         struct CPUState;
@@ -68,6 +70,7 @@ namespace zyemu
 
         struct ThreadData
         {
+            Context* owner{};
             ThreadState state{};
             ThreadContext context{};
             std::uint8_t version{};
@@ -215,6 +218,8 @@ namespace zyemu
 
         struct CPUState
         {
+            Context* owner{};
+
             ZydisMachineMode mode{};
             CpuModel cpuModel{ CpuModel::host };
             ZydisDecoder decoder{};
