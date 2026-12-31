@@ -8,7 +8,7 @@ namespace zyemu::benchmarks
 
         while (state.keepRunning())
         {
-            emu.ctx.clearCodeCache();
+            emu.ctx.clearCodeCache(false);
             emu.ctx.setRegValue(emu.tid, x86::rip, kCodeBase);
             emu.ctx.setRegValue(emu.tid, x86::rsp, kStackBase);
             if (!emu.step())

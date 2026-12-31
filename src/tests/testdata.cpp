@@ -480,8 +480,8 @@ namespace zyemu::tests
             if (auto res = ctx.getRegValue(tid, x86::rip, rip); res != zyemu::StatusCode::success)
                 return std::format("get rip failed, status {}", static_cast<std::uint32_t>(res));
 
-            const bool ripIsOutput =
-                std::ranges::any_of(enc.outputs, [](const Location& loc) { return loc.reg == ZYDIS_REGISTER_RIP; });
+            const bool ripIsOutput = std::ranges::any_of(
+                enc.outputs, [](const Location& loc) { return loc.reg == ZYDIS_REGISTER_RIP; });
             if (!ripIsOutput && rip != enc.rip + enc.bytes.size())
                 return std::format("rip expected 0x{:X}, got 0x{:X}", enc.rip + enc.bytes.size(), rip);
 
@@ -628,7 +628,7 @@ namespace zyemu::tests
                 pool.push_back(std::move(*value));
             }
 
-            worker.ctx.clearCodeCache();
+            worker.ctx.clearCodeCache(false);
 
             Encoding enc{};
             IndexList inIdx;

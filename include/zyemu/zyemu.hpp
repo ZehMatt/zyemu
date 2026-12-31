@@ -43,7 +43,9 @@ namespace zyemu
         // not pass the context user data. The registered handler will take priority over mapped memory.
         void setMemWriteHandler(MemoryWriteHandler callback, void* userData = nullptr);
 
-        void clearCodeCache();
+        // Clears the entire code cache, any subsequent step will generate the code again. If
+        // releaseMemory is true it will also deallocate any existing pages.
+        void clearCodeCache(bool releaseMemory);
 
         ThreadId createThread();
 

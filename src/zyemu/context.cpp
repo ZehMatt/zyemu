@@ -68,7 +68,7 @@ namespace zyemu
 
         if (state->mode != mode)
         {
-            clearCodeCache();
+            clearCodeCache(false);
         }
 
         state->mode = mode;
@@ -85,7 +85,7 @@ namespace zyemu
         if (state->cpuModel != model)
         {
             state->cpuModel = model;
-            clearCodeCache();
+            clearCodeCache(false);
         }
 
         return StatusCode::success;
@@ -113,15 +113,22 @@ namespace zyemu
         state->memWriteUserData = userData;
     }
 
-    void Context::clearCodeCache()
+    void Context::clearCodeCache(bool releaseMemory)
     {
-        state->cacheEntries.clear();
-        for (auto& region : state->cacheRegions)
+        if (releaseMemory)
         {
-            region.size = 0;
+            codecache::destroyCodeCache(state);
+        }
+        else
+        {
+            state->cacheEntries.clear();
+            for (auto& region : state->cacheRegions)
+            {
+                region.size = 0;
 #ifdef _DEBUG
-            std::memset(region.data, 0xCC, region.capacity);
+                std::memset(region.data, 0xCC, region.capacity);
 #endif
+            }
         }
     }
 
