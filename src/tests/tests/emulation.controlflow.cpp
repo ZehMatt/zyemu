@@ -395,4 +395,53 @@ namespace zyemu::tests
         runInterruptReturn(code, 8, 0x246, 0x10, StatusCode::exceptionGeneralProtection);
     }
 
+    static StatusCode ZYEMU_FASTCALL syscallHook(Context& ctx, ThreadId tid, std::uint64_t ip, void*)
+    {
+        ctx.setRegValue(tid, x86::rax, std::uint64_t{ 0x1234 });
+        return ctx.setRegValue(tid, x86::rip, ip + 2);
+    }
+
+    static void runSystemCall(bool withHook)
+    {
+        constexpr auto code = std::to_array<std::uint8_t>({ 0x0F, 0x05 });
+        std::memcpy(memory::kShellCode, code.data(), code.size());
+
+        zyemu::Context ctx{};
+        ASSERT_EQ(ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64), StatusCode::success);
+        ctx.setMemReadHandler(memory::readHandler, nullptr);
+        ctx.setMemWriteHandler(memory::writeHandler, nullptr);
+        if (withHook)
+        {
+            ctx.setInstructionHook(ZYDIS_MNEMONIC_SYSCALL, syscallHook, nullptr);
+        }
+
+        auto th = ctx.createThread();
+        ASSERT_EQ(ctx.setRegValue(th, x86::rip, kBase), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(th, x86::rax, std::uint64_t{ 0x50 }), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(th, x86::rcx, std::uint64_t{ 0x1111 }), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(th, x86::r11, std::uint64_t{ 0x2222 }), StatusCode::success);
+
+        ASSERT_EQ(ctx.step(th), withHook ? StatusCode::success : StatusCode::systemCall);
+
+        std::uint64_t rip{}, rax{}, rcx{}, r11{};
+        ASSERT_EQ(ctx.getRegValue(th, x86::rip, rip), StatusCode::success);
+        ASSERT_EQ(ctx.getRegValue(th, x86::rax, rax), StatusCode::success);
+        ASSERT_EQ(ctx.getRegValue(th, x86::rcx, rcx), StatusCode::success);
+        ASSERT_EQ(ctx.getRegValue(th, x86::r11, r11), StatusCode::success);
+        ASSERT_EQ(rip, kBase + code.size());
+        ASSERT_EQ(rax, withHook ? std::uint64_t{ 0x1234 } : std::uint64_t{ 0x50 });
+        ASSERT_EQ(rcx, std::uint64_t{ 0x1111 });
+        ASSERT_EQ(r11, std::uint64_t{ 0x2222 });
+    }
+
+    TEST(EmulationTests, testSystemCallStatus)
+    {
+        runSystemCall(false);
+    }
+
+    TEST(EmulationTests, testSystemCallHookTakesPrecedence)
+    {
+        runSystemCall(true);
+    }
+
 } // namespace zyemu::tests

@@ -1408,6 +1408,16 @@ namespace zyemu::codegen
     }
 
 
+    static StatusCode generateHandlerSystemCall(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        auto& ar = state.assembler;
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+        ar.add(x86::qword_ptr(state.regCtx, ctxIpInfo.offset), Imm(instr.decoded.length));
+        ar.mov(state.regStatus, Imm(StatusCode::systemCall));
+
+        return StatusCode::success;
+    }
+
     static StatusCode generateHandlerGeneric(GeneratorState& state, const DecodedInstruction& instr)
     {
         for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
@@ -3537,6 +3547,14 @@ namespace zyemu::codegen
 
     BodyGeneratorHandler getBodyGenerator(const DecodedInstruction& instr)
     {
+        switch (instr.decoded.meta.category)
+        {
+            case ZYDIS_CATEGORY_SYSCALL:
+                return generateHandlerSystemCall;
+            default:
+                break;
+        }
+
         for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
         {
             const auto& op = instr.operands[i];
