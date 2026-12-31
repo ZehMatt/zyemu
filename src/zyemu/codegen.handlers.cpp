@@ -1489,6 +1489,40 @@ namespace zyemu::codegen
 
             copyGuestOperandInfo(state, instr, newInstr);
 
+            Reg hiddenBase{};
+            Reg savedHiddenBase{};
+            for (std::size_t i = instr.decoded.operand_count_visible; i < instr.decoded.operand_count; ++i)
+            {
+                const auto& op = instr.operands[i];
+                if (op.type != ZYDIS_OPERAND_TYPE_MEMORY || (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) == 0
+                    || op.mem.base == ZYDIS_REGISTER_NONE || op.mem.index != ZYDIS_REGISTER_NONE
+                    || ZydisRegisterGetLargestEnclosing(state.mode, op.mem.base) == ZYDIS_REGISTER_RSP)
+                {
+                    continue;
+                }
+
+                Mem guestMem{};
+                guestMem.bitSize = op.size;
+                guestMem.seg = x86::Seg{ op.mem.segment };
+                guestMem.base = getRemappedReg(state, op.mem.base);
+                guestMem.disp = op.mem.disp.value;
+
+                if (auto status = performMemoryRead(state, guestMem, guestMem.bitSize); status != StatusCode::success)
+                {
+                    return status;
+                }
+                state.memWrites.emplace_back(Reg{}, guestMem);
+
+                auto reg = allocateGpReg(state);
+                if (reg.hasError())
+                {
+                    return reg.getError();
+                }
+                savedHiddenBase = *reg;
+                hiddenBase = x86::changeRegSize(guestMem.base, 64);
+                break;
+            }
+
             if (isX87Waiting)
             {
                 lblFpuError = ar.createLabel();
@@ -1529,7 +1563,19 @@ namespace zyemu::codegen
             {
                 loadReadFlags(state, instr);
 
+                if (hiddenBase.isValid())
+                {
+                    ar.mov(savedHiddenBase, hiddenBase);
+                    ar.lea(hiddenBase, x86::qword_ptr(state.regStackFrame, getMemoryRWArea(state)));
+                }
+
                 ar.emit(newInstr);
+
+                if (hiddenBase.isValid())
+                {
+                    ar.mov(hiddenBase, savedHiddenBase);
+                    releaseGpReg(state, savedHiddenBase);
+                }
             }
 
             if (tracksMxcsr)
@@ -2846,75 +2892,6 @@ namespace zyemu::codegen
         return StatusCode::success;
     }
 
-    static StatusCode generateHandlerMaskMov(GeneratorState& state, const DecodedInstruction& instr)
-    {
-        auto& ar = state.assembler;
-
-        const ZydisDecodedOperand* memOp = nullptr;
-        for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
-        {
-            if (instr.operands[i].type == ZYDIS_OPERAND_TYPE_MEMORY)
-            {
-                memOp = &instr.operands[i];
-            }
-        }
-        if (memOp == nullptr || instr.decoded.operand_count_visible != 2)
-        {
-            return generateHandlerGeneric(state, instr);
-        }
-
-        Mem guestMem{};
-        guestMem.bitSize = memOp->size;
-        guestMem.seg = x86::Seg{ memOp->mem.segment };
-        guestMem.base = getRemappedReg(state, memOp->mem.base);
-        guestMem.index = getRemappedReg(state, memOp->mem.index);
-        guestMem.scale = memOp->mem.scale;
-        guestMem.disp = memOp->mem.disp.value;
-
-        if (auto status = performMemoryRead(state, guestMem, guestMem.bitSize); status != StatusCode::success)
-        {
-            return status;
-        }
-
-        const auto src = loadOperand(state, instr, 0);
-        if (src.hasError())
-        {
-            return src.getError();
-        }
-        const auto mask = loadOperand(state, instr, 1);
-        if (mask.hasError())
-        {
-            return mask.getError();
-        }
-
-        const auto regSaved = allocateGpReg(state);
-        if (regSaved.hasError())
-        {
-            return regSaved.getError();
-        }
-
-        ar.mov(*regSaved, x86::rdi);
-        ar.lea(x86::rdi, x86::qword_ptr(state.regStackFrame, getMemoryRWArea(state)));
-        ar.emit(Instruction{ instr.decoded.mnemonic,
-                             { *src, *mask, x86::rdi },
-                             { ZYDIS_OPERAND_ACTION_READ, ZYDIS_OPERAND_ACTION_READ, ZYDIS_OPERAND_ACTION_READ },
-                             { ZYDIS_OPERAND_VISIBILITY_EXPLICIT, ZYDIS_OPERAND_VISIBILITY_EXPLICIT,
-                               ZYDIS_OPERAND_VISIBILITY_HIDDEN } });
-        ar.mov(x86::rdi, *regSaved);
-        releaseGpReg(state, *regSaved);
-
-        if (auto status = performBufferWrite(state, guestMem, guestMem.bitSize); status != StatusCode::success)
-        {
-            return status;
-        }
-
-        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
-        ar.add(x86::qword_ptr(state.regCtx, ctxIpInfo.offset), Imm(instr.decoded.length));
-        ar.mov(state.regStatus, Imm(StatusCode::success));
-
-        return StatusCode::success;
-    }
-
     static StatusCode generateHandlerGather(GeneratorState& state, const DecodedInstruction& instr)
     {
         if (instr.decoded.operand_count_visible != 3)
@@ -3545,8 +3522,6 @@ namespace zyemu::codegen
         assignHandler(ZYDIS_MNEMONIC_FXRSTOR64, generateHandlerFxsave);
 
         assignHandler(ZYDIS_MNEMONIC_MOV, generateHandlerMov);
-        assignHandler(ZYDIS_MNEMONIC_MASKMOVDQU, generateHandlerMaskMov);
-        assignHandler(ZYDIS_MNEMONIC_VMASKMOVDQU, generateHandlerMaskMov);
         assignHandler(ZYDIS_MNEMONIC_MOVSB, generateHandlerMovs);
         assignHandler(ZYDIS_MNEMONIC_MOVSW, generateHandlerMovs);
         assignHandler(ZYDIS_MNEMONIC_MOVSD, generateHandlerMovs);
