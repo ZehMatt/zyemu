@@ -1,8 +1,6 @@
 #include "bench.hpp"
-#include "codecache.hpp"
 #include "codegen.hpp"
 #include "internal.hpp"
-#include "thread.hpp"
 
 #include <Zydis/Zydis.h>
 #include <map>
@@ -108,42 +106,43 @@ namespace zyemu::benchmarks
     }
     BENCHMARK_ARGS(BM_Part_CacheLookup, 1, 1000, 100000, 1000000);
 
+    class InternalContext : public Context
+    {
+    public:
+        detail::CPUState* getState()
+        {
+            return state;
+        }
+    };
+
     static void runHandler(State& state, std::span<const std::uint8_t> bytes)
     {
-        detail::CPUState cpuState{};
-        cpuState.mode = ZYDIS_MACHINE_MODE_LONG_64;
-        ZydisDecoderInit(&cpuState.decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
-        ZydisDecoderInit(&cpuState.ldeDecoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
-        ZydisDecoderEnableMode(&cpuState.ldeDecoder, ZYDIS_DECODER_MODE_MINIMAL, true);
-        cpuState.memReadHandler = readHandler;
-        cpuState.memWriteHandler = writeHandler;
+        InternalContext ctx;
+        ctx.setMode(ZYDIS_MACHINE_MODE_LONG_64);
+        ctx.setMemReadHandler(readHandler);
+        ctx.setMemWriteHandler(writeHandler);
+
+        const auto tid = ctx.createThread();
+        ctx.setRegValue(tid, x86::rip, kCodeBase);
+        ctx.setRegValue(tid, x86::rbx, kDataBase);
 
         detail::InstructionData instrData{};
         instrData.length = static_cast<std::uint8_t>(bytes.size());
         std::memcpy(instrData.data.data(), bytes.data(), bytes.size());
 
-        auto func = codegen::generate(&cpuState, kCodeBase, instrData);
+        auto func = codegen::generate(ctx.getState(), kCodeBase, instrData);
         if (!func)
         {
             state.skipWithError("generate failed");
-            codecache::destroyCodeCache(&cpuState);
             return;
         }
 
-        detail::ThreadContext ctx{};
-        ctx.cpuState = &cpuState;
-        ctx.rip = kCodeBase;
-
-        const auto rbxInfo = getContextRegInfo(ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_REGISTER_RBX);
-        const std::uint64_t dataAddress = kDataBase;
-        std::memcpy(reinterpret_cast<std::byte*>(&ctx) + rbxInfo.offset, &dataAddress, sizeof(dataAddress));
+        auto* threadCtx = &ctx.getState()->threads[0].context;
 
         while (state.keepRunning())
         {
-            doNotOptimize((*func)(&ctx));
+            doNotOptimize((*func)(threadCtx));
         }
-
-        codecache::destroyCodeCache(&cpuState);
     }
 
     static void BM_Part_Handler_Nop(State& state)

@@ -17,6 +17,7 @@ namespace zyemu
 
     class Context
     {
+    protected:
         detail::CPUState* state{};
 
     public:
