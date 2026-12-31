@@ -333,6 +333,10 @@ namespace zyemu
             if (status == ZYAN_STATUS_SUCCESS)
             {
                 instrData.length = instr.length;
+
+                // Zero pad unused bytes.
+                std::memset(instrData.data.data() + instr.length, 0, instrData.data.size() - instr.length);
+
                 return DecodedInstructionData{ instrData, instr.mnemonic };
             }
             else if (status == ZYDIS_STATUS_NO_MORE_DATA)
@@ -374,16 +378,17 @@ namespace zyemu
         // Check for existing code cache entry.
         if (const auto* cacheEntry = state->cacheEntries.find(rip); cacheEntry != nullptr)
         {
-            const auto length = cacheEntry->instrData.length;
+            InstructionData currentBytes{};
+            currentBytes.length = cacheEntry->instrData.length;
 
-            std::array<std::byte, 16> currentBytes;
-            if (auto status = memory::readMemory(state, tid, rip, currentBytes.data(), length, MemoryProtection::execute);
+            if (auto status = memory::readMemory(
+                    state, tid, rip, currentBytes.data.data(), currentBytes.length, MemoryProtection::execute);
                 status != StatusCode::success)
             {
                 return status;
             }
 
-            if (std::memcmp(currentBytes.data(), cacheEntry->instrData.data.data(), length) == 0)
+            if (currentBytes == cacheEntry->instrData)
             {
                 if (const auto& instrHook = state->instrHooks[cacheEntry->mnemonic]; instrHook.callback != nullptr)
                 {
