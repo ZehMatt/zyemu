@@ -2597,6 +2597,65 @@ namespace zyemu::codegen
         return StatusCode::success;
     }
 
+    static std::int32_t getSegmentBaseOffset(ZydisMnemonic mnemonic)
+    {
+        const bool isFs = mnemonic == ZYDIS_MNEMONIC_RDFSBASE || mnemonic == ZYDIS_MNEMONIC_WRFSBASE;
+        return static_cast<std::int32_t>(
+            isFs ? offsetof(detail::ThreadContext, fsBase) : offsetof(detail::ThreadContext, gsBase));
+    }
+
+    static StatusCode generateHandlerReadSegmentBase(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        auto& ar = state.assembler;
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+        const auto& op = instr.operands[0];
+
+        ar.mov(
+            getRemappedReg(state, op.reg.value), x86::ptr(op.size, state.regCtx, getSegmentBaseOffset(instr.decoded.mnemonic)));
+
+        ar.add(x86::qword_ptr(state.regCtx, ctxIpInfo.offset), Imm(instr.decoded.length));
+        ar.mov(state.regStatus, Imm(StatusCode::success));
+
+        return StatusCode::success;
+    }
+
+    static StatusCode generateHandlerWriteSegmentBase(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        auto& ar = state.assembler;
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+        const auto& op = instr.operands[0];
+        const auto src = getRemappedReg(state, op.reg.value);
+
+        const auto regTemp = allocateGpReg(state);
+        if (regTemp.hasError())
+        {
+            return regTemp.getError();
+        }
+
+        const auto lblGp = ar.createLabel();
+
+        if (op.size == 64)
+        {
+            ar.mov(*regTemp, src);
+            ar.shl(*regTemp, Imm(16));
+            ar.sar(*regTemp, Imm(16));
+            ar.cmp(*regTemp, src);
+            ar.jnz(lblGp);
+        }
+        else
+        {
+            ar.mov(x86::changeRegSize(*regTemp, 32), src);
+        }
+        ar.mov(x86::qword_ptr(state.regCtx, getSegmentBaseOffset(instr.decoded.mnemonic)), *regTemp);
+
+        ar.add(x86::qword_ptr(state.regCtx, ctxIpInfo.offset), Imm(instr.decoded.length));
+        ar.mov(state.regStatus, Imm(StatusCode::success));
+
+        emitFaultPath(state, lblGp, StatusCode::exceptionGeneralProtection);
+
+        return StatusCode::success;
+    }
+
     static StatusCode generateHandlerStmxcsr(GeneratorState& state, const DecodedInstruction& instr)
     {
         auto& ar = state.assembler;
@@ -3711,6 +3770,11 @@ namespace zyemu::codegen
 
         assignHandler(ZYDIS_MNEMONIC_LDMXCSR, generateHandlerLdmxcsr);
         assignHandler(ZYDIS_MNEMONIC_VLDMXCSR, generateHandlerLdmxcsr);
+
+        assignHandler(ZYDIS_MNEMONIC_RDFSBASE, generateHandlerReadSegmentBase);
+        assignHandler(ZYDIS_MNEMONIC_RDGSBASE, generateHandlerReadSegmentBase);
+        assignHandler(ZYDIS_MNEMONIC_WRFSBASE, generateHandlerWriteSegmentBase);
+        assignHandler(ZYDIS_MNEMONIC_WRGSBASE, generateHandlerWriteSegmentBase);
         assignHandler(ZYDIS_MNEMONIC_STMXCSR, generateHandlerStmxcsr);
         assignHandler(ZYDIS_MNEMONIC_VSTMXCSR, generateHandlerStmxcsr);
 

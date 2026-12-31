@@ -665,4 +665,73 @@ namespace zyemu::tests
         ASSERT_EQ(dsBase.getValue(), std::uint64_t{ 0 });
     }
 
+    TEST(EmulationTests, testSegmentBaseInstructions)
+    {
+        constexpr std::uint8_t kTestShellCode[] = { 0xF3, 0x48, 0x0F, 0xAE, 0xD8, 0xF3, 0x48, 0x0F, 0xAE, 0xCB };
+        std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));
+
+        Context ctx{};
+        ctx.setMode(ZYDIS_MACHINE_MODE_LONG_64);
+        ctx.setMemReadHandler(memory::readHandler, nullptr);
+        ctx.setMemWriteHandler(memory::writeHandler, nullptr);
+
+        const auto tid = ctx.createThread();
+        ASSERT_EQ(ctx.setRegValue(tid, x86::rip, memory::kShellCodeBaseAddress), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(tid, x86::rax, 0x00007FF612345000ULL), StatusCode::success);
+
+        ASSERT_EQ(ctx.step(tid), StatusCode::success);
+        const auto gsBase = ctx.getSegmentBase(tid, x86::gs);
+        ASSERT_EQ(gsBase.hasValue(), true);
+        ASSERT_EQ(gsBase.getValue(), 0x00007FF612345000ULL);
+
+        ASSERT_EQ(ctx.step(tid), StatusCode::success);
+        std::uint64_t rbx{};
+        ASSERT_EQ(ctx.getRegValue(tid, x86::rbx, rbx), StatusCode::success);
+        ASSERT_EQ(rbx, 0x00007FF612345000ULL);
+    }
+
+    TEST(EmulationTests, testSegmentBaseWriteNonCanonical)
+    {
+        constexpr std::uint8_t kTestShellCode[] = { 0xF3, 0x48, 0x0F, 0xAE, 0xD0 };
+        std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));
+
+        Context ctx{};
+        ctx.setMode(ZYDIS_MACHINE_MODE_LONG_64);
+        ctx.setMemReadHandler(memory::readHandler, nullptr);
+        ctx.setMemWriteHandler(memory::writeHandler, nullptr);
+
+        const auto tid = ctx.createThread();
+        ASSERT_EQ(ctx.setRegValue(tid, x86::rip, memory::kShellCodeBaseAddress), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(tid, x86::rax, 0x0001000000000000ULL), StatusCode::success);
+        ASSERT_EQ(ctx.setSegmentBase(tid, x86::fs, 0x1000), StatusCode::success);
+
+        ASSERT_EQ(ctx.step(tid), StatusCode::exceptionGeneralProtection);
+
+        std::uint64_t rip{};
+        ASSERT_EQ(ctx.getRegValue(tid, x86::rip, rip), StatusCode::success);
+        ASSERT_EQ(rip, memory::kShellCodeBaseAddress);
+        ASSERT_EQ(ctx.getSegmentBase(tid, x86::fs).getValue(), std::uint64_t{ 0x1000 });
+    }
+
+    TEST(EmulationTests, testSegmentBaseRead32)
+    {
+        constexpr std::uint8_t kTestShellCode[] = { 0xF3, 0x0F, 0xAE, 0xC0 };
+        std::memcpy(memory::kShellCode, kTestShellCode, sizeof(kTestShellCode));
+
+        Context ctx{};
+        ctx.setMode(ZYDIS_MACHINE_MODE_LONG_64);
+        ctx.setMemReadHandler(memory::readHandler, nullptr);
+        ctx.setMemWriteHandler(memory::writeHandler, nullptr);
+
+        const auto tid = ctx.createThread();
+        ASSERT_EQ(ctx.setRegValue(tid, x86::rip, memory::kShellCodeBaseAddress), StatusCode::success);
+        ASSERT_EQ(ctx.setRegValue(tid, x86::rax, 0xFFFFFFFFFFFFFFFFULL), StatusCode::success);
+        ASSERT_EQ(ctx.setSegmentBase(tid, x86::fs, 0x0000000123456789ULL), StatusCode::success);
+
+        ASSERT_EQ(ctx.step(tid), StatusCode::success);
+        std::uint64_t rax{};
+        ASSERT_EQ(ctx.getRegValue(tid, x86::rax, rax), StatusCode::success);
+        ASSERT_EQ(rax, 0x0000000023456789ULL);
+    }
+
 } // namespace zyemu::tests
