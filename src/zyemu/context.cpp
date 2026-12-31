@@ -48,8 +48,7 @@ namespace zyemu
             case ZydisMachineMode::ZYDIS_MACHINE_MODE_LEGACY_16:
                 [[fallthrough]];
             case ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_COMPAT_16:
-                stackWidth = ZydisStackWidth::ZYDIS_STACK_WIDTH_16;
-                break;
+                [[fallthrough]];
             default:
                 return StatusCode::invalidMode;
         }
