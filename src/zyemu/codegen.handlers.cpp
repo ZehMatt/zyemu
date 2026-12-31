@@ -486,7 +486,7 @@ namespace zyemu::codegen
                 ? performMemoryWrite(state, memDst, Operand{ regSrc }, memDst.bitSize)
                 : performBufferWrite(
                       state, memDst, memDst.bitSize,
-                      usesX87State(instr) ? getX87BufferOffset(state, memDst.bitSize) : getMemoryRWArea(state));
+                      isX87Instruction(instr) ? getX87BufferOffset(state, memDst.bitSize) : getMemoryRWArea(state));
             if (status != StatusCode::success)
                 return status;
         }
@@ -755,12 +755,13 @@ namespace zyemu::codegen
 
             if (usesX87State(instr) && op.mem.type != ZydisMemoryOperandType::ZYDIS_MEMOP_TYPE_AGEN)
             {
-                if (op.size > 80 && (!isX87Instruction(instr) || op.size > kX87StateBitSize))
+                if (isX87Instruction(instr) && op.size > kX87StateBitSize)
                 {
                     return StatusCode::invalidInstruction;
                 }
 
-                const auto bufferOffset = getX87BufferOffset(state, memOpSrc.bitSize);
+                const auto bufferOffset = isX87Instruction(instr) ? getX87BufferOffset(state, memOpSrc.bitSize)
+                                                                  : getMemoryRWArea(state);
 
                 if (op.actions & ZYDIS_OPERAND_ACTION_MASK_READ)
                 {
