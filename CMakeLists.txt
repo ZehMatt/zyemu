@@ -9,6 +9,10 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
 project(zyemu)
 
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+	message(FATAL_ERROR "zyemu requires a 64-bit x86-64 target.")
+endif()
+
 option(ZYEMU_BUILD_TESTS "Build the zyemu tests" ${PROJECT_IS_TOP_LEVEL})
 option(ZYEMU_BUILD_BENCHMARKS "Build the zyemu benchmarks" ${PROJECT_IS_TOP_LEVEL})
 option(ZYEMU_BUILD_EXAMPLES "Build the zyemu examples" ${PROJECT_IS_TOP_LEVEL})
