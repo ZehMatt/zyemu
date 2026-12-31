@@ -5,6 +5,7 @@
 #include <cstring>
 #include <span>
 #include <string>
+#include <vector>
 #include <zyemu/zyemu.hpp>
 
 namespace zyemu::tests
@@ -442,6 +443,37 @@ namespace zyemu::tests
     TEST(EmulationTests, testSystemCallHookTakesPrecedence)
     {
         runSystemCall(true);
+    }
+
+    TEST(EmulationTests, testPrivilegedInstructionsFault)
+    {
+        const std::array<std::vector<std::uint8_t>, 5> encodings{ {
+            { 0xF4 },
+            { 0x0F, 0x22, 0xC0 },
+            { 0x0F, 0x30 },
+            { 0x48, 0x0F, 0x07 },
+            { 0x0F, 0x01, 0xF8 },
+        } };
+        for (const auto& code : encodings)
+        {
+            std::memcpy(memory::kShellCode, code.data(), code.size());
+
+            zyemu::Context ctx{};
+            ASSERT_EQ(ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64), StatusCode::success);
+            ctx.setMemReadHandler(memory::readHandler, nullptr);
+            ctx.setMemWriteHandler(memory::writeHandler, nullptr);
+            auto th = ctx.createThread();
+            ASSERT_EQ(ctx.setRegValue(th, x86::rip, kBase), StatusCode::success);
+            ASSERT_EQ(ctx.setRegValue(th, x86::rax, std::uint64_t{ 0x1234 }), StatusCode::success);
+
+            ASSERT_EQ(ctx.step(th), StatusCode::exceptionGeneralProtection);
+
+            std::uint64_t rip{}, rax{};
+            ASSERT_EQ(ctx.getRegValue(th, x86::rip, rip), StatusCode::success);
+            ASSERT_EQ(ctx.getRegValue(th, x86::rax, rax), StatusCode::success);
+            ASSERT_EQ(rip, kBase);
+            ASSERT_EQ(rax, std::uint64_t{ 0x1234 });
+        }
     }
 
 } // namespace zyemu::tests

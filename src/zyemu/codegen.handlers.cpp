@@ -1418,6 +1418,13 @@ namespace zyemu::codegen
         return StatusCode::success;
     }
 
+    static StatusCode generateHandlerPrivileged(GeneratorState& state, const DecodedInstruction&)
+    {
+        state.assembler.mov(state.regStatus, Imm(StatusCode::exceptionGeneralProtection));
+
+        return StatusCode::success;
+    }
+
     static StatusCode generateHandlerGeneric(GeneratorState& state, const DecodedInstruction& instr)
     {
         for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
@@ -3547,6 +3554,11 @@ namespace zyemu::codegen
 
     BodyGeneratorHandler getBodyGenerator(const DecodedInstruction& instr)
     {
+        if ((instr.decoded.attributes & ZYDIS_ATTRIB_IS_PRIVILEGED) != 0)
+        {
+            return generateHandlerPrivileged;
+        }
+
         switch (instr.decoded.meta.category)
         {
             case ZYDIS_CATEGORY_SYSCALL:
