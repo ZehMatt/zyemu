@@ -396,6 +396,48 @@ namespace zyemu::tests
         runInterruptReturn(code, 8, 0x246, 0x10, StatusCode::exceptionGeneralProtection);
     }
 
+    TEST(EmulationTests, testInterruptStatuses)
+    {
+        struct Case
+        {
+            std::vector<std::uint8_t> code;
+            StatusCode status;
+            std::uint64_t ripAdvance;
+        };
+        const std::array<Case, 10> cases{ {
+            { { 0xCC }, StatusCode::exceptionBreakpoint, 1 },
+            { { 0xCD, 0x03 }, StatusCode::exceptionBreakpoint, 2 },
+            { { 0xF1 }, StatusCode::exceptionSingleStep, 1 },
+            { { 0xCD, 0x04 }, StatusCode::exceptionIntOverflow, 2 },
+            { { 0xCD, 0x29 }, StatusCode::fastFail, 2 },
+            { { 0xCD, 0x2C }, StatusCode::assertionFailure, 2 },
+            { { 0xCD, 0x2D }, StatusCode::debugService, 2 },
+            { { 0xCD, 0x2E }, StatusCode::systemCall, 2 },
+            { { 0xCD, 0x80 }, StatusCode::exceptionGeneralProtection, 0 },
+            { { 0xCD, 0x0E }, StatusCode::exceptionGeneralProtection, 0 },
+        } };
+        for (const auto& c : cases)
+        {
+            std::memcpy(memory::kShellCode, c.code.data(), c.code.size());
+
+            zyemu::Context ctx{};
+            ASSERT_EQ(ctx.setMode(ZydisMachineMode::ZYDIS_MACHINE_MODE_LONG_64), StatusCode::success);
+            ctx.setMemReadHandler(memory::readHandler, nullptr);
+            ctx.setMemWriteHandler(memory::writeHandler, nullptr);
+            auto th = ctx.createThread();
+            ASSERT_EQ(ctx.setRegValue(th, x86::rip, kBase), StatusCode::success);
+            ASSERT_EQ(ctx.setRegValue(th, x86::rsp, memory::kStackBase), StatusCode::success);
+
+            ASSERT_EQ(ctx.step(th), c.status);
+
+            std::uint64_t rip{}, rsp{};
+            ASSERT_EQ(ctx.getRegValue(th, x86::rip, rip), StatusCode::success);
+            ASSERT_EQ(ctx.getRegValue(th, x86::rsp, rsp), StatusCode::success);
+            ASSERT_EQ(rip, kBase + c.ripAdvance);
+            ASSERT_EQ(rsp, memory::kStackBase);
+        }
+    }
+
     static StatusCode ZYEMU_FASTCALL syscallHook(Context& ctx, ThreadId tid, std::uint64_t ip, void*)
     {
         ctx.setRegValue(tid, x86::rax, std::uint64_t{ 0x1234 });

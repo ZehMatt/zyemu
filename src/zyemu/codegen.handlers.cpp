@@ -234,10 +234,10 @@ namespace zyemu::codegen
         const auto regFrame = state.regStackFrame;
 
         // Setup call parameters
-        emitAddressCalc(ar, x86::rdx, memSrc);                                                // Address
+        emitAddressCalc(ar, x86::rdx, memSrc);                                                            // Address
         ar.lea(x86::r8, x86::qword_ptr(regFrame, bufferOffset ? *bufferOffset : getMemoryRWArea(state))); // Buffer
-        ar.mov(x86::rcx, state.regCtx);                                                       // Context
-        ar.mov(x86::r9, Imm(bitSize / 8));                                                    // Size in bytes
+        ar.mov(x86::rcx, state.regCtx);                                                                   // Context
+        ar.mov(x86::r9, Imm(bitSize / 8));                                                                // Size in bytes
 
         // Call memory::read
         ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, -32));
@@ -348,10 +348,10 @@ namespace zyemu::codegen
         saver.saveRegsForCall();
 
         // Setup call parameters
-        emitAddressCalc(ar, x86::rdx, memDst);                                                // Address
+        emitAddressCalc(ar, x86::rdx, memDst);                                                            // Address
         ar.lea(x86::r8, x86::qword_ptr(regFrame, bufferOffset ? *bufferOffset : getMemoryRWArea(state))); // Buffer
-        ar.mov(x86::rcx, state.regCtx);                                                       // Context
-        ar.mov(x86::r9, Imm(bitSize / 8));                                                    // Size in bytes
+        ar.mov(x86::rcx, state.regCtx);                                                                   // Context
+        ar.mov(x86::r9, Imm(bitSize / 8));                                                                // Size in bytes
 
         // Call memory::write
         ar.lea(x86::rsp, x86::qword_ptr(x86::rsp, -32));
@@ -1407,6 +1407,79 @@ namespace zyemu::codegen
         return StatusCode::success;
     }
 
+    static StatusCode generateHandlerInterrupt(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        auto& ar = state.assembler;
+        const auto ctxIpInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RIP);
+        const auto ctxFlagsInfo = getContextRegInfo(state.mode, ZYDIS_REGISTER_RFLAGS);
+
+        const auto emitTrap = [&](StatusCode status) {
+            ar.add(x86::qword_ptr(state.regCtx, ctxIpInfo.offset), Imm(instr.decoded.length));
+            ar.mov(state.regStatus, Imm(status));
+        };
+
+        switch (instr.decoded.mnemonic)
+        {
+            case ZYDIS_MNEMONIC_INT3:
+                emitTrap(StatusCode::exceptionBreakpoint);
+                return StatusCode::success;
+            case ZYDIS_MNEMONIC_INT1:
+                emitTrap(StatusCode::exceptionSingleStep);
+                return StatusCode::success;
+            case ZYDIS_MNEMONIC_INTO:
+            {
+                const auto lblNoOverflow = ar.createLabel();
+                emitTrap(StatusCode::success);
+                ar.test(x86::dword_ptr(state.regCtx, ctxFlagsInfo.offset), Imm(static_cast<std::int32_t>(ZYDIS_CPUFLAG_OF)));
+                ar.jz(lblNoOverflow);
+                ar.mov(state.regStatus, Imm(StatusCode::exceptionIntOverflow));
+                ar.bind(lblNoOverflow);
+                return StatusCode::success;
+            }
+            default:
+                break;
+        }
+
+        const ZydisDecodedOperand* opVector = nullptr;
+        for (std::size_t i = 0; i < instr.decoded.operand_count_visible; ++i)
+        {
+            if (instr.operands[i].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+            {
+                opVector = &instr.operands[i];
+            }
+        }
+        if (opVector == nullptr)
+        {
+            return StatusCode::invalidInstruction;
+        }
+
+        switch (static_cast<std::uint8_t>(opVector->imm.value.u))
+        {
+            case 0x03:
+                emitTrap(StatusCode::exceptionBreakpoint);
+                break;
+            case 0x04:
+                emitTrap(StatusCode::exceptionIntOverflow);
+                break;
+            case 0x29:
+                emitTrap(StatusCode::fastFail);
+                break;
+            case 0x2C:
+                emitTrap(StatusCode::assertionFailure);
+                break;
+            case 0x2D:
+                emitTrap(StatusCode::debugService);
+                break;
+            case 0x2E:
+                emitTrap(StatusCode::systemCall);
+                break;
+            default:
+                ar.mov(state.regStatus, Imm(StatusCode::exceptionGeneralProtection));
+                break;
+        }
+
+        return StatusCode::success;
+    }
 
     static StatusCode generateHandlerSystemCall(GeneratorState& state, const DecodedInstruction& instr)
     {
@@ -2063,8 +2136,8 @@ namespace zyemu::codegen
         ar.mov(*regNext, x86::qword_ptr(baseReg, ctxIpInfo.offset));
         ar.lea(*regNext, x86::qword_ptr(*regNext, instr.decoded.length));
 
-        const bool decrements =
-            mnemonic == ZYDIS_MNEMONIC_LOOP || mnemonic == ZYDIS_MNEMONIC_LOOPE || mnemonic == ZYDIS_MNEMONIC_LOOPNE;
+        const bool decrements = mnemonic == ZYDIS_MNEMONIC_LOOP || mnemonic == ZYDIS_MNEMONIC_LOOPE
+            || mnemonic == ZYDIS_MNEMONIC_LOOPNE;
         if (decrements)
         {
             ar.lea(regCount, x86::qword_ptr(regCount64, -1));
@@ -2577,7 +2650,8 @@ namespace zyemu::codegen
 
         if (isRestore)
         {
-            if (auto status = performMemoryRead(state, mem, kAreaBitSize, getFxBufferArea(state)); status != StatusCode::success)
+            if (auto status = performMemoryRead(state, mem, kAreaBitSize, getFxBufferArea(state));
+                status != StatusCode::success)
             {
                 return status;
             }
@@ -2591,7 +2665,8 @@ namespace zyemu::codegen
         {
             emitFxCall(state, reinterpret_cast<const void*>(&software::fxsave), is64);
 
-            if (auto status = performBufferWrite(state, mem, kAreaBitSize, getFxBufferArea(state)); status != StatusCode::success)
+            if (auto status = performBufferWrite(state, mem, kAreaBitSize, getFxBufferArea(state));
+                status != StatusCode::success)
             {
                 return status;
             }
@@ -2988,10 +3063,11 @@ namespace zyemu::codegen
             ar.mov(x86::ptr(indexSize * 8, frame, offsetArea + i * indexSize), Imm(i * elementSize));
         }
 
-        ar.emit(Instruction{ qwordElement ? ZYDIS_MNEMONIC_VMOVMSKPD : ZYDIS_MNEMONIC_VMOVMSKPS,
-                             { bits32, regMask },
-                             { ZYDIS_OPERAND_ACTION_WRITE, ZYDIS_OPERAND_ACTION_READ },
-                             { ZYDIS_OPERAND_VISIBILITY_EXPLICIT, ZYDIS_OPERAND_VISIBILITY_EXPLICIT } });
+        ar.emit(
+            Instruction{ qwordElement ? ZYDIS_MNEMONIC_VMOVMSKPD : ZYDIS_MNEMONIC_VMOVMSKPS,
+                         { bits32, regMask },
+                         { ZYDIS_OPERAND_ACTION_WRITE, ZYDIS_OPERAND_ACTION_READ },
+                         { ZYDIS_OPERAND_VISIBILITY_EXPLICIT, ZYDIS_OPERAND_VISIBILITY_EXPLICIT } });
         ar.xor_(counter32, counter32);
 
         const auto lblLoop = ar.createLabel();
@@ -3063,11 +3139,12 @@ namespace zyemu::codegen
         gatherMem.index = offsets;
         gatherMem.scale = 1;
         gatherMem.disp = elementArea;
-        ar.emit(Instruction{ mnemonic,
-                             { regDst, gatherMem, regMask },
-                             { ZYDIS_OPERAND_ACTION_READ_CONDWRITE, ZYDIS_OPERAND_ACTION_READ, ZYDIS_OPERAND_ACTION_READWRITE },
-                             { ZYDIS_OPERAND_VISIBILITY_EXPLICIT, ZYDIS_OPERAND_VISIBILITY_EXPLICIT,
-                               ZYDIS_OPERAND_VISIBILITY_EXPLICIT } });
+        ar.emit(
+            Instruction{
+                mnemonic,
+                { regDst, gatherMem, regMask },
+                { ZYDIS_OPERAND_ACTION_READ_CONDWRITE, ZYDIS_OPERAND_ACTION_READ, ZYDIS_OPERAND_ACTION_READWRITE },
+                { ZYDIS_OPERAND_VISIBILITY_EXPLICIT, ZYDIS_OPERAND_VISIBILITY_EXPLICIT, ZYDIS_OPERAND_VISIBILITY_EXPLICIT } });
 
         releaseGpReg(state, *regBits);
         releaseGpReg(state, *regCounter);
@@ -3561,6 +3638,8 @@ namespace zyemu::codegen
 
         switch (instr.decoded.meta.category)
         {
+            case ZYDIS_CATEGORY_INTERRUPT:
+                return generateHandlerInterrupt;
             case ZYDIS_CATEGORY_SYSCALL:
                 return generateHandlerSystemCall;
             default:

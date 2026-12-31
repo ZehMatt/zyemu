@@ -52,7 +52,11 @@ namespace zyemu
         exceptionPageFault,
         exceptionInvalidOpcode,
         exceptionSingleStep,
+        exceptionBreakpoint,
         systemCall,
+        fastFail,
+        assertionFailure,
+        debugService,
     };
 
     inline std::ostream& operator<<(std::ostream& os, const StatusCode& status)
@@ -170,8 +174,20 @@ namespace zyemu
             case StatusCode::exceptionSingleStep:
                 os << "StatusCode::exceptionSingleStep";
                 break;
+            case StatusCode::exceptionBreakpoint:
+                os << "StatusCode::exceptionBreakpoint";
+                break;
             case StatusCode::systemCall:
                 os << "StatusCode::systemCall";
+                break;
+            case StatusCode::fastFail:
+                os << "StatusCode::fastFail";
+                break;
+            case StatusCode::assertionFailure:
+                os << "StatusCode::assertionFailure";
+                break;
+            case StatusCode::debugService:
+                os << "StatusCode::debugService";
                 break;
             default:
                 assert(false);
