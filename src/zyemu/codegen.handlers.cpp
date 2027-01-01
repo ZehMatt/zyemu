@@ -2371,6 +2371,20 @@ namespace zyemu::codegen
         return StatusCode::success;
     }
 
+    static Reg getStringSourceSegment(GeneratorState& state, const DecodedInstruction& instr)
+    {
+        const auto sourceRoot = ZydisRegisterGetLargestEnclosing(state.mode, ZYDIS_REGISTER_ESI);
+        for (std::size_t i = 0; i < instr.decoded.operand_count; ++i)
+        {
+            const auto& op = instr.operands[i];
+            if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && ZydisRegisterGetLargestEnclosing(state.mode, op.mem.base) == sourceRoot)
+            {
+                return Reg{ op.mem.segment };
+            }
+        }
+        return {};
+    }
+
     static StatusCode generateHandlerLods(GeneratorState& state, const DecodedInstruction& instr)
     {
         auto& ar = state.assembler;
@@ -2410,6 +2424,7 @@ namespace zyemu::codegen
         // Define memory source: [RSI]
         Mem memSrc{};
         memSrc.base = regSi;
+        memSrc.seg = getStringSourceSegment(state, instr);
         memSrc.bitSize = instr.decoded.address_width;
 
         // Perform memory read
@@ -3482,6 +3497,7 @@ namespace zyemu::codegen
 
         Mem memSrc{};
         memSrc.base = regSi;
+        memSrc.seg = getStringSourceSegment(state, instr);
         memSrc.bitSize = bitSize;
 
         if (auto status = performMemoryRead(state, memSrc, bitSize); status != StatusCode::success)
@@ -3550,6 +3566,7 @@ namespace zyemu::codegen
 
         Mem memSrc{};
         memSrc.base = regSi;
+        memSrc.seg = getStringSourceSegment(state, instr);
         memSrc.bitSize = bitSize;
 
         if (auto status = performMemoryRead(state, memSrc, bitSize); status != StatusCode::success)
